@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Lyngk game 191</title>
+
+  <link rel="stylesheet" href="./style.css">
+
+</head>
+
+<body>
+  <!-- Sample position.  boardstring is in the format Lyngk::PrintBoardJS writes. -->
+  <div id="player1claimed" class="hiddenHTML">RK</div>
+  <div id="player2claimed" class="hiddenHTML">BI</div>
+  <div id="boardstring" class="hiddenHTML">|B|K|KGR||K|I|I|K|G|J|K|K|B|I|B|G|R|G|K|R|G|K|J|B|R|R|B|G|J|G|I|G|B|R|B|I|I|R|B|I|R|I|</div>
+
+  <div id="game">
+    <div id="boardSection">
+      <div id="unclaimedSection">
+        <h3>Unclaimed colors:</h3>
+        <canvas width="80" height="400" id="unclaimedCanvas">
+          Your browser does not support HTML5 canvases.
+        </canvas>
+      </div>
+      <canvas width="400" height="400" id="lyngkboard">
+        Your browser does not support HTML5 canvases.
+      </canvas>
+    </div>
+    <div id="details">
+      <h1>Lyngk game 191</h1>
+      <p id="turn">It is Programmer Glenn&#39;s turn.</p>
+      <div id="movesDiv">
+        <table id="moves">
+          <tr><th>Programmer Glenn</th><th>Code Guru Lyman</th></tr>
+          <tr><td>1 a1-b3</td><td>2 R,b4-b3</td></tr>
+          <tr><td>3 a1-b3</td><td>4 R,b4-b3</td></tr>
+          <tr><td>5 a1-b3</td><td>6 R,b4-b3</td></tr>
+          <tr><td>7 a1-b3</td><td>8 R,b4-b3</td></tr>
+          <tr><td>9 a1-b3</td><td>10 R,b4-b3</td></tr>
+          <tr><td>11 a1-b3</td><td>12 R,b4-b3</td></tr>
+        </table>
+      </div>
+      <div class="claimedSection">
+        <p>Claimed by Programmer Glenn:<br>0 stacks</p>
+        <canvas width="85" height="50" id="player1canvas">
+          Your browser does not support HTML5 canvases.
+        </canvas>
+      </div>
+      <div class="claimedSection">
+        <p>Claimed by Code Guru Lyman:<br>0 stacks</p>
+        <canvas width="85" height="50" id="player2canvas">
+          Your browser does not support HTML5 canvases.
+        </canvas>
+      </div>
+    </div>
+  </div>
+  <script src="./lyngk_board.js"></script>
+  <noscript>Your browser does not support Javascript!</noscript>
+</body>
+</html>

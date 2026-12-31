@@ -1,11 +1,102 @@
-#boardstring {
+.hiddenHTML {
   display: none;
 }
 
-#lyngkboard {
+canvas {
   border: 2px solid black;
 }
 
-#board {
-  position: relative;
+/* Unclaimed colors, the board and the game details, side by side.  The details
+   move below the board when the window is too narrow. */
+#game {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+#boardSection {
+  display: flex;
+  align-items: flex-end;
+}
+
+#unclaimedSection {
+  width: 82px;
+}
+
+#unclaimedSection h3 {
+  margin: 0 0 5px;
+}
+
+/* The two canvases share a border. */
+#unclaimedCanvas {
+  border-right: none;
+}
+
+#unclaimedCanvas, #player1canvas, #player2canvas {
+  background: lightgray;
+}
+
+#lyngkboard, #unclaimedCanvas {
+  display: block;
+}
+
+#details {
+  width: 340px;
+  max-width: 100%;
+  margin: 0 15px;
+}
+
+#details h1, #turn {
+  text-align: center;
+}
+
+#movesDiv {
+  border: 2px solid black;
+  height: 200px;
+  overflow: auto;
+}
+
+#moves {
+  margin: 0 auto;
+  text-align: right;
+}
+
+#moves th, #moves td {
+  padding: 1px 10px;
+}
+
+.claimedSection {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.claimedSection p {
+  margin: 0 10px 0 0;
+}
+
+/* On a phone, shrink the two canvases by the same amount. */
+@media (max-width: 530px) {
+  #unclaimedSection, #unclaimedCanvas {
+    width: 15vw;
+  }
+
+  #lyngkboard {
+    width: 75vw;
+  }
+
+  #unclaimedSection h3 {
+    font-size: 11px;
+  }
+
+  #lyngkboard, #unclaimedCanvas {
+    box-sizing: border-box;
+    height: 75vw;
+  }
+
+  #details {
+    margin: 0;
+  }
 }
