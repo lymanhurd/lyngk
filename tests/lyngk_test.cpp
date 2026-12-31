@@ -110,8 +110,11 @@ static set<int> Reachable(const Position &pos, int from) {
 }
 
 // Everywhere a stack can get to, including bounces off its owner's stacks.
+// The stack may pass over the spot it started from, but not end there.
 static set<int> Destinations(const Position &pos, int player, int from) {
   set<int> found = Reachable(pos, from);
+  Position lifted = pos;
+  lifted.stacks[from] = "";
   if (Owner(pos, from) != player) return found;
   set<int> links;
   links.insert(from);
@@ -120,7 +123,7 @@ static set<int> Destinations(const Position &pos, int player, int from) {
     int at = todo.back();
     todo.pop_back();
     if (pos.stacks[at][0] != pos.stacks[from][0] || !links.insert(at).second) continue;
-    set<int> next = Reachable(pos, at);
+    set<int> next = Reachable(lifted, at);
     found.insert(next.begin(), next.end());
     todo.insert(todo.end(), next.begin(), next.end());
   }
@@ -310,6 +313,16 @@ static void BounceNeedsALine() {
   Check(game.MakeMove("a1-g2") == NULL, "a1-g2 cannot bounce off e1, which is not in line");
 }
 
+// Coming back to the start would be a way to pass, which is not allowed.
+static void MoveCannotEndWhereItBegan() {
+  TestGame game("116", false);
+  game.SetClaimed(2, 3, 0, 0);
+  for (size_t i = 0; i < points.size(); i++) {
+    Check(!game.Allows(0, i, i), MoveName(i, i) + " ends where it began");
+  }
+  Check(game.MakeMove("b1-b1") == NULL, "b1-b1 is refused");
+}
+
 static void NumberedAndTournamentLayouts() {
   TestGame first("101", false), again("101", false), other("102", false);
   Check(first.Get().stacks == again.Get().stacks, "a board name always gives the same layout");
@@ -454,6 +467,7 @@ int main(int argc, char **argv) {
   BuildGeometry();
   HelpPageBounce();
   BounceNeedsALine();
+  MoveCannotEndWhereItBegan();
   NumberedAndTournamentLayouts();
   LayoutsNeverChange();
   WholeMoveIsRead();
