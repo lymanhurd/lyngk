@@ -1,5 +1,6 @@
-# executable
-lyngk
+# executables
+/lyngk
+/lyngk_test
 
 #emacs backups
 *~
