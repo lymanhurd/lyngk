@@ -393,6 +393,14 @@ int Lyngk::CanMoveStack(int player,
     return Error("Destination intersection %c%c is invalid.",
 		 'a' + dest_col, '1' + dest_row);
   }
+  // A Lyngk move may not come back to where it began, as that would be a pass.
+  if (src_row == dest_row && src_col == dest_col) {
+    if (test_mode) {
+      return 0;
+    } else {
+      return Error("A move cannot end where it began.");
+    }
+  }
   if (GetAt(src_row, src_col * MAX_STACK) == 'J') {
     if (test_mode) {
       return 0;
@@ -547,6 +555,9 @@ bool Lyngk::ConnectedByLyngkMove(int src_row, int src_col, int dest_row, int des
 				 bool (&visited)[NUM_ROWS][NUM_COLS]) {
   // The caller has checked that the player controls the starting stack.  Every
   // link has the same color on top, so the player controls those as well.
+  //
+  // A stack may pass over the spot it started from.  That needs no special case:
+  // anything beyond that spot can also be reached from it in a straight line.
   if (InUnobstructedLine(src_row, src_col, dest_row, dest_col)) {
     return true;
   }
