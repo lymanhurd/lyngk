@@ -319,6 +319,33 @@ static void NumberedAndTournamentLayouts() {
   Check(a1.Get().stacks != b1.Get().stacks, "tournament boards a1 and b1 have different layouts");
 }
 
+// Old games are replayed from their moves, so a board's layout must never
+// change.  This is what board 101 looked like before the game had its own
+// random number generator.
+static void LayoutsNeverChange() {
+  static const char *ROWS[] = {"GIGKKKRGB", " GGJRGIK ", " RJIBKBI ", " BBBKIIR ",
+                               "  RRRBK  ", "  IGJGI  ", "  B K R  "};
+  TestGame game("101", false);
+  for (int row = 0; row < 7; row++) {
+    for (int col = 0; col < COLS; col++) {
+      if (!game.OnBoard(row, col)) continue;
+      Check(game.GetAt(row, col * 6) == ROWS[row][col], "board 101 keeps its layout");
+    }
+  }
+}
+
+// Extra characters are likely to be a typing mistake.
+static void WholeMoveIsRead() {
+  TestGame game("116", false);
+  Check(game.MakeMove("g5-g6xyz") == NULL, "g5-g6xyz is refused");
+  Check(game.MakeMove("I,g5-g66") == NULL, "I,g5-g66 is refused");
+}
+static void WholeMoveIsAccepted() {
+  TestGame game("116", false);
+  const char *played = game.MakeMove("i,G5-g6");
+  Check(played != NULL && !strcmp(played, "I,g5-g6"), "i,G5-g6 is played as I,g5-g6");
+}
+
 // If nobody makes a stack of six, stacks of five decide a stack6 game.
 static void Stack6CountsFives() {
   TestGame game("1", true);
@@ -428,6 +455,9 @@ int main(int argc, char **argv) {
   HelpPageBounce();
   BounceNeedsALine();
   NumberedAndTournamentLayouts();
+  LayoutsNeverChange();
+  WholeMoveIsRead();
+  WholeMoveIsAccepted();
   Stack6CountsFives();
   for (int i = 0; i < games; i++) {
     RandomGame(first + i, false);

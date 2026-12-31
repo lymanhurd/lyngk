@@ -57,7 +57,7 @@ class Lyngk: public Board2D {
 
   void PrintBoardJS(FILE *fp);
 
-  void ShufflePieces(int* array, int len);
+  void ShufflePieces(int* array, int len, unsigned int seed);
   int StackHeight(int row, int col);
 
   void ClaimStack(int player, int row, int col);
@@ -97,7 +97,7 @@ class Lyngk: public Board2D {
   PlayerColors player_colors_;
   Stacks stacks_;
 
-  // Only 0 (normal game) is implemented currently.
+  // One entry: 0 for a normal game, 1 for the six stack variant.
   GameMode game_mode_;
 };
 #endif  // Lyngk_H

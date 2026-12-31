@@ -2,6 +2,7 @@
 #define GAMEFILE_H
 
 #include <stdio.h>
+#include <string>
 
 class GameFile {
 protected:
@@ -10,7 +11,9 @@ protected:
 	int mode;
 	int eof;
 	int one;
-	char line[512];
+	std::string line;
+	std::string path;	// file being written
+	std::string temp;	// where it is written until it is complete
 	char *tok;
 	int inentry;
 	int modified;
@@ -44,7 +47,7 @@ public:
 	FILE *Lock(const char *gametype, const char *game);
 	void Unlock();
 
-	int Close(void);
+	int Close(void);	// returns 0 if a file could not be saved
 };
 
 

@@ -2,7 +2,6 @@
 #pragma GCC diagnostic ignored "-Wparentheses"
 #pragma GCC diagnostic ignored "-Wunused-but-set-variable"
 #pragma GCC diagnostic ignored "-Wunused-variable"
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
 #pragma GCC diagnostic ignored "-Wint-to-pointer-cast"
 #include "file.h"
 #include <stdarg.h>
@@ -67,7 +66,7 @@ int Game::LockFile(void)
       printf("PBMHOME must be set!");
       assert(0);
     }
-    sprintf(fn,"%s/games/%s/.lockfile",getenv("PBMHOME"),GameType());
+    snprintf(fn,sizeof(fn),"%s/games/%s/.lockfile",getenv("PBMHOME"),GameType());
     lfp = f_open(fn,"w");
     if (!lfp) return Error("Server Error: cannot open %s",fn);
     lockf(fileno(lfp),F_LOCK,1);
@@ -76,8 +75,78 @@ int Game::LockFile(void)
 
 void Game::UnlockFile(void)
 {
+    if (!lfp) return;
     lockf(fileno(lfp),F_ULOCK,1);
     f_close(lfp);
+}
+
+static void SetEnv(const char *name, const char *value)
+{
+#if defined(WIN32) && !defined(unix)
+    _putenv_s(name,value ? value : "");
+#else
+    if (value)
+        setenv(name,value,1);
+    else
+        unsetenv(name);
+#endif
+}
+
+// Board names become file names, so only allow plain ones.
+static int ValidBoardName(const char *b)
+{
+    if (!b || !*b || *b == '-' || strlen(b) > 100)
+        return 0;
+    for ( ; *b; b++)
+        if (!isalnum((unsigned char)*b) && *b != '-' && *b != '_')
+            return 0;
+    return 1;
+}
+
+int Game::CheckPlayer(char *&userid, const char *password)
+{
+    player = userid;
+    int status = CheckUserid(userid,password);
+    if (status == BAD_USER)
+        return status;
+    const char *name = CanonicalUserid(userid);
+    if (name && Strcmp(userid,name))
+        userid = Strdup(name);
+    if (players.Has(userid) < 0)
+        for (int i=0 ; i<players.Count() ; i++)
+            if (!strcasecmp(players[i],userid)) {
+                userid = Strdup(players[i]);
+                break;
+            }
+    player = userid;
+    return status;
+}
+
+int Game::StripMoveNumber(char *move)
+{
+    // allow # as the last character of a move (as in chess)
+    char *ptr = strrchr(move,'#');
+    if (ptr == NULL || *(ptr+1) == '\0')
+        return 1;
+    int moveno;
+    int next = (SequentialMoves() ? moves.Count() : moves.Count()/players.Count()) + 1;
+    if (sscanf(ptr+1,"%d",&moveno) != 1)
+        return Error("Invalid move number %s specified",ptr+1);
+    if (moveno != next)
+        return Error("Move %s received as move #%d",move,next);
+    *ptr = '\0';
+    return 1;
+}
+
+// Lines of the vacation file start with the userid, or with # and the userid
+// for players who have just come back.
+int Game::OnVacation(const char *userid, int &back)
+{
+    std::string fn = Format("%s/etc/vacation",getenv("PBMHOME"));
+    std::string start = std::string(userid)+" ";
+    int away = FileHasLine(fn,start,1);
+    back = !away && FileHasLine(fn,"#"+start,1);
+    return away;
 }
 
 void Comment::Print(FILE *fp)
@@ -92,8 +161,7 @@ void Comment::Print(FILE *fp)
 
 void Comment::GetNew(const char *userid, int addon)
 {
-    char _line[1024];
-    char *line = _line;
+    std::string text;
     int blank = 0;
     int skip = 1;
     int first = 1;
@@ -101,7 +169,7 @@ void Comment::GetNew(const char *userid, int addon)
 	int mark;
 
 	if (getenv("MIME_BOUNDARY") == NULL) {
-		Init();
+		if (!addon) Init();
 		return;
 	}
 
@@ -114,45 +182,37 @@ void Comment::GetNew(const char *userid, int addon)
 		Add("");
 	}
 
-    sprintf(line, "%s writes:", userid);
-    Add(line);
+    Add(Format("%s writes:", userid).c_str());
 
 	char *type   = getenv("CONTENTTYPE");
 	char *how    = getenv("CONTENTDISPOSITION");
 	char *encode = getenv("CONTENTTRANSFERENCODING");
-	char *boundry = getenv("MIME_BOUNDRY");
 
 	if (type) {
 		if (strcasecmp(type,"text/plain")  &&
             strncasecmp(type,"text/plain;",11)) {
-            sprintf(line,"--%s",getenv("MIME_BOUNDARY"));
-            Add(line);
-			sprintf(line,"Content-Type: %s",type);
-			Add(line);
+            Add(Format("--%s",getenv("MIME_BOUNDARY")).c_str());
+			Add(Format("Content-Type: %s",type).c_str());
 			if (how) {
-				sprintf(line,"Content-Disposition: %s",how);
-				Add(line);
+				Add(Format("Content-Disposition: %s",how).c_str());
 			}
 			if (encode) {
-				sprintf(line,"Content-Transfer-Encoding: %s",encode);
-				Add(line);
+				Add(Format("Content-Transfer-Encoding: %s",encode).c_str());
 			}
 			Add("");
 		}
 	}
 	start = Count();
 
-    FILE *fp = f_open(getenv("INPUTFILE"),"r");
+    FILE *fp = getenv("INPUTFILE") ? f_open(getenv("INPUTFILE"),"r") : NULL;
 	if (fp) {
-        while (fgets(_line,sizeof(_line),fp)) {
-    		char *idx = line+strlen(line)-1;
-            if (*idx == '\n')
-                *idx-- = '\0';
-            while (line <= idx && strchr(" \t", *idx))
-                idx--;
-            if (line <= idx) { /* Something on this line */
+        size_t cut = 0;
+        while (ReadLine(fp,text)) {
+            const char *line = text.c_str() + (cut < text.size() ? cut : text.size());
+            if (line[strspn(line," \t")]) { /* Something on this line */
                 if (first && strncmp(line, " FROM:", 6) == 0) {
-                    line = _line+1; /* There is a funny header, cut it */
+                    cut = 1; /* There is a funny header, cut it */
+                    line++;
                 } else if (!first)
                     while (blank--) /* Did we save up blank lines? */
                         Add("");
@@ -206,7 +266,7 @@ void Status::SetWinner(const char *who, int points)
     } else {
         Init().Add("winner").Add(who);
         char pts[10];
-        sprintf(pts,"%d",points);
+        snprintf(pts,sizeof(pts),"%d",points);
         Add(pts);
     }
 }
@@ -301,7 +361,7 @@ void Game::MassageArgs(int &argc, char **argv)
 
     /* alter argv[0] to contain just its' basename... */
     if ((s=strrchr(argv[0],'/')) != NULL)
-        strcpy(argv[0],++s);
+        memmove(argv[0],s+1,strlen(s+1)+1);
 
     /* save --xxx=yyy to options[] */
     /* save -xxx=yyy to parameters[] */
@@ -335,7 +395,7 @@ void Game::MassageArgs(int &argc, char **argv)
 
 int Game::GetOption(char *option, int dflt)
 {
-    static FILE *fp=NULL;
+    FILE *fp;
     static char line[1024];      /* for each user on a separate line, in*/
     char fn[256];                /* the form userid:size with no spaces.*/
     char cmp[256];               /* size is either "small", "medium",   */
@@ -344,15 +404,11 @@ int Game::GetOption(char *option, int dflt)
     if (!player)
         return dflt;
 
-    sprintf(fn,"%s/etc/%s.options",getenv("PBMHOME"),GameType());
-    if (!fp) {
-        fp = f_open(fn,"r");
-	if (!fp) return dflt;
-    }
-    else
-        rewind(fp);
+    snprintf(fn,sizeof(fn),"%s/etc/%s.options",getenv("PBMHOME"),GameType());
+    fp = f_open(fn,"r");
+    if (!fp) return dflt;
 
-    sprintf(cmp,"%s:%s:",player,option);
+    snprintf(cmp,sizeof(cmp),"%s:%s:",player,option);
     while (fgets(line,sizeof(line),fp)) {
         s = strchr(line,'\n');
         if (s)
@@ -360,15 +416,17 @@ int Game::GetOption(char *option, int dflt)
         if (!strncmp(line,cmp,strlen(cmp))) {
             s = strrchr(line,':');
             s++;
+            fclose(fp);
             return atoi(s);
         }
     }
+    fclose(fp);
     return dflt;
 }
 
 char *Game::GetOption(char *option, char *dflt)
 {
-    static FILE *fp=NULL;
+    FILE *fp;
     static char line[1024];      /* for each user on a separate line, in*/
     char fn[256];                /* the form userid:size with no spaces.*/
     char cmp[256];               /* size is either "small", "medium",   */
@@ -377,24 +435,22 @@ char *Game::GetOption(char *option, char *dflt)
     if (!player)
         return dflt;
 
-    sprintf(fn,"%s/etc/%s.options",getenv("PBMHOME"),GameType());
-    if (!fp) {
-        fp = f_open(fn,"r");
-	if (!fp) return dflt;
-    }
-    else
-        rewind(fp);
+    snprintf(fn,sizeof(fn),"%s/etc/%s.options",getenv("PBMHOME"),GameType());
+    fp = f_open(fn,"r");
+    if (!fp) return dflt;
 
-    sprintf(cmp,"%s:%s:",player,option);
+    snprintf(cmp,sizeof(cmp),"%s:%s:",player,option);
     while (fgets(line,sizeof(line),fp)) {
         s = strchr(line,'\n');
         if (s)
             *s = '\0';
         if (!strncmp(line,cmp,strlen(cmp))) {
             s = line+strlen(cmp);
+            fclose(fp);
             return s;
         }
     }
+    fclose(fp);
     return dflt;
 }
 
@@ -406,15 +462,19 @@ void Game::SetOption(char *option, int value)
     char *s;                  /*file which DOESN'T refer to this user,   */
     FILE *rp,*wp;             /*then temp replaces the size file.        */
 
-    sprintf(fn,"%s/etc/%s.options",getenv("PBMHOME"),GameType());
-    sprintf(tmpn,"%s/etc/tmp%s",getenv("PBMHOME"),GameType());
+    snprintf(fn,sizeof(fn),"%s/etc/%s.options",getenv("PBMHOME"),GameType());
+    snprintf(tmpn,sizeof(tmpn),"%s/etc/tmp%s",getenv("PBMHOME"),GameType());
     rp = f_open(fn,"r");
     wp = f_open(tmpn,"w");
+    if (!wp) {
+        if (rp) fclose(rp);
+        return;
+    }
 
     fprintf(wp,"%s:%s:%d\n",player,option,value);
 
     if (rp) {
-        sprintf(cmp,"%s:%s:",player,option);
+        snprintf(cmp,sizeof(cmp),"%s:%s:",player,option);
         while (fgets(line,sizeof(line),rp)) {
             s = strchr(line,'\n');
             if (s)
@@ -439,15 +499,19 @@ void Game::SetOption(char *option, char *value)
     char *s;                  /*file which DOESN'T refer to this user,   */
     FILE *rp,*wp;             /*then temp replaces the size file.        */
 
-    sprintf(fn,"%s/etc/%s.options",getenv("PBMHOME"),GameType());
-    sprintf(tmpn,"%s/etc/tmp",getenv("PBMHOME"));
+    snprintf(fn,sizeof(fn),"%s/etc/%s.options",getenv("PBMHOME"),GameType());
+    snprintf(tmpn,sizeof(tmpn),"%s/etc/tmp%s",getenv("PBMHOME"),GameType());
     rp = f_open(fn,"r");
     wp = f_open(tmpn,"w");
+    if (!wp) {
+        if (rp) fclose(rp);
+        return;
+    }
 
     fprintf(wp,"%s:%s:%s\n",player,option,value);
 
     if (rp) {
-        sprintf(cmp,"%s:%s:",player,option);
+        snprintf(cmp,sizeof(cmp),"%s:%s:",player,option);
         while (fgets(line,sizeof(line),rp)) {
             s = strchr(line,'\n');
             if (s)
@@ -519,10 +583,14 @@ void Game::UpdateGameList(int removeit)
   FILE *rp,*wp;
   int i;
 
-  sprintf(fn,"%s/etc/%s.list",getenv("PBMHOME"),GameType());
-  sprintf(tmpn,"%s/etc/tmp%s",getenv("PBMHOME"),GameType());
+  snprintf(fn,sizeof(fn),"%s/etc/%s.list",getenv("PBMHOME"),GameType());
+  snprintf(tmpn,sizeof(tmpn),"%s/etc/tmp%s",getenv("PBMHOME"),GameType());
   rp = f_open(fn,"r");
   wp = f_open(tmpn,"w");
+  if (!wp) {
+    if (rp) fclose(rp);
+    return;
+  }
 
   fprintf(wp,"boardno:");
   for (i = 0; i < MaxPlayers(); i++) fprintf(wp,"player%i:",i+1);
@@ -532,7 +600,7 @@ void Game::UpdateGameList(int removeit)
     PrintGameListLine(wp);
   }
   if (rp) {
-    sprintf(cmp,"%s:",boardno);
+    snprintf(cmp,sizeof(cmp),"%s:",boardno);
     fgets(line,sizeof(line),rp); /* not first line */
     while (fgets(line,sizeof(line),rp)) {
       s = strchr(line,'\n');
@@ -556,19 +624,21 @@ int Game::RebuildGameList()
   char entry[256];
   char cmd[256];
   char fn[256], tmpn[256];
-  FILE *rp,*wp,*dirp;
+  FILE *wp,*dirp;
   int i;
 
-  sprintf(fn,"%s/etc/%s.list",getenv("PBMHOME"),GameType());
-  sprintf(tmpn,"%s/etc/tmp%s",getenv("PBMHOME"),GameType());
-  rp = f_open(fn,"r");
+  snprintf(fn,sizeof(fn),"%s/etc/%s.list",getenv("PBMHOME"),GameType());
+  snprintf(tmpn,sizeof(tmpn),"%s/etc/tmp%s",getenv("PBMHOME"),GameType());
   wp = f_open(tmpn,"w");
+  if (!wp) {
+    return 0;
+  }
 
   fprintf(wp,"boardno:");
   for (i = 0; i < MaxPlayers(); i++) fprintf(wp,"player%i:",i+1);
   fprintf(wp,"moveno:status:parameters\n");
 
-  sprintf(cmd, "ls %s/games/%s | grep -v '~$'", getenv("PBMHOME"), GameType());
+  snprintf(cmd,sizeof(cmd), "ls %s/games/%s | grep -v '~$'", getenv("PBMHOME"), GameType());
   dirp = popen(cmd, "r");
 
   while (fgets(entry, sizeof(entry), dirp)) {
@@ -576,6 +646,7 @@ int Game::RebuildGameList()
     if (Read(entry)) PrintGameListLine(wp);
   }
 
+  pclose(dirp);
   f_close(wp);
   remove(fn);
   rename(tmpn,fn);
@@ -599,6 +670,8 @@ int Game::Read(char *b)
 {
     int br;
     boardno = b;
+    if (!ValidBoardName(b))
+        return 0;
     GameFile gamefile;
     if (!gamefile.Read(GameType(),boardno))
         return 0;
@@ -673,6 +746,8 @@ int Game::Read(char *b)
         rand();
 
     gamefile.Close();
+    if (players.Count() == 0)	// not a game
+        return 0;
     UpdateClock();
 
 //  int movect = moves.Count();
@@ -681,6 +756,7 @@ int Game::Read(char *b)
 
     previous_moves = moves.Count();
     oldresigned = resigned;
+    final_count_done = !status.IsActive();
 
     return 1;
 }
@@ -692,6 +768,13 @@ int Game::Regenerate(int nmoves)
     if (nmoves<0) nmoves += moves.Count();
     if (nmoves<0) nmoves = 0;		// clip nmoves to valid range
     if (nmoves > moves.Count()) nmoves = moves.Count();
+    if (nmoves < moves.Count()) {
+	// an earlier position: how the game ended later does not apply
+	status.SetNormal();
+	ratingnames.Init();
+	ratingold.Init();
+	ratingnow.Init();
+    }
     if (random[1]) {
 	srand(random[0]);
 	random[1] = 0;
@@ -743,8 +826,7 @@ int Game::Regenerate(int nmoves)
 int Game::Write(void)
 {
     GameFile gamefile;
-    if (!gamefile.Write(GameType(),boardno))
-        return 0;
+    int ok = gamefile.Write(GameType(),boardno);
 
     players.Write(gamefile);
     if (random[1] != 0) 
@@ -776,9 +858,21 @@ int Game::Write(void)
     boardnotifiers.Write(gamefile);
     comment.Write(gamefile);
 
-    gamefile.Close();
+    if (!gamefile.Close())
+        ok = 0;
+    if (!ok) {
+        // Carrying on would tell players about a move that was not saved.
+        print_board_on_error = 0;
+        Error("Server Error: %s board %s could not be saved.  Your last command has not taken effect; please try again later.",GameType(),boardno);
+        fflush(NULL);
+        exit(1);
+    }
 
-    UpdateActiveCount(status.IsActive());
+    // A game can be written more than once by a command, but only counts once.
+    if (!final_count_done)
+        UpdateActiveCount(status.IsActive());
+    oldresigned = resigned;
+    final_count_done = !status.IsActive();
 
     return 1;
 }
@@ -786,13 +880,14 @@ int Game::Write(void)
 // argv = (boardnumber movenum extra_moves (if any))
 int Game::Replay(int argc, char **argv)
 {
-  char *boardno;
-
+  if (argc < 2)
+      return Error("Syntax is \"%s replay <board> <movenum> [<move> ... <move>]\"",GameType());
   if (!Read(argv[0]))
       return Error("%s board %s not found",GameType(),argv[0]);
   argc--, argv++;
   int nmoves;
-  sscanf(*argv,"%d",&nmoves);
+  if (sscanf(*argv,"%d",&nmoves) != 1)
+      return Error("Invalid move number %s specified",*argv);
   argc--, argv++;
 
   // get extra moves if any
@@ -1030,7 +1125,7 @@ void Game::PrintAs(FILE *fp, const char *type, int what, int which, int all)
 
         for (i = 0; i < players.Count(); i++) {
             char p[20];
-            sprintf(p, PlayerNames(i), i+1);
+            snprintf(p,sizeof(p), PlayerNames(i), i+1);
             fprintf(fp,"   %-*s",colwidth-2,p);
         }
         fprintf(fp,"\n");
@@ -1038,19 +1133,18 @@ void Game::PrintAs(FILE *fp, const char *type, int what, int which, int all)
             fprintf(fp,"   %-*s",colwidth-2,players[i]);
         fprintf(fp,"\n");
         for (i=all||game_over?0:MIN(previous_moves,MAX(((moves.Count()+1)/players.Count()-MoveHeight())*players.Count(),0));i<moves.Count();i++) {
-	  char mv[500]; // ChuShogi handicap "moves" can be very long...
-            strcpy(mv,moves[i]);
+	  std::string mv = moves[i]; // ChuShogi handicap "moves" can be very long...
             if (status.IsActive() && (what != 1 || which != i % players.Count()) && !VisibleMoves())
-                strcpy(mv, "...");
+                mv = "...";
             if (SequentialMoves()) {
-                if (i >= previous_moves) strcat(mv," (Auto)");
-                fprintf(fp," %3d %-*s",i+1,colwidth-4,mv);
+                if (i >= previous_moves) mv += " (Auto)";
+                fprintf(fp," %3d %-*s",i+1,colwidth-4,mv.c_str());
             } else {
-                fprintf(fp," %3d %-*s",i/players.Count()+1,colwidth-4,mv);
+                fprintf(fp," %3d %-*s",i/players.Count()+1,colwidth-4,mv.c_str());
             }
             if ((i+1)%players.Count() == 0)
                 fprintf(fp, "%s\n", MoveComment(i));
-            if (i<moves.Count()-1 && (i+1)%players.Count()!=0 && strlen(mv) > colwidth-3)
+            if (i<moves.Count()-1 && (i+1)%players.Count()!=0 && mv.size() > colwidth-3)
                 // We need to skip to the next line
                 fprintf(fp,"\n%*s",(colwidth+1)*((i+1)%players.Count()),"");
         }
@@ -1253,30 +1347,43 @@ int Game::NextPlayer(const char *&winner)
                 moves.Add(SkipMove());
                 PrepareMove();
             }
-            else if (syncmoves[CurrentPlayer()] && Strcmp(syncmoves[CurrentPlayer()],"")) {
-                char envstr[1024];
-                char *tmpmove = Strdup(syncmoves[CurrentPlayer()]);
+            // Previews must neither use up nor reveal a queued move.
+            else if (!is_previewing && !is_submitting &&
+                     syncmoves[CurrentPlayer()] && Strcmp(syncmoves[CurrentPlayer()],"")) {
+                std::string queued = syncmoves[CurrentPlayer()];
+                std::string tmpmove = queued;
                 syncmoves.Change(CurrentPlayer(), "");
                 Write();
-                // reset $ENV{SENDER} and $ENV{INPUTFILE} so the correct
+                // set $ENV{SENDER} and $ENV{INPUTFILE} so the correct
                 // player gets notified of an error
+                std::string sender = getenv("SENDER") ? getenv("SENDER") : "";
+                std::string input = getenv("INPUTFILE") ? getenv("INPUTFILE") : "";
+                int had_sender = getenv("SENDER") != NULL;
+                int had_input = getenv("INPUTFILE") != NULL;
                 player = players[CurrentPlayer()];
-                snprintf(envstr,sizeof(envstr),"SENDER=%s",UserAddress(player));
-                putenv(envstr);
-                putenv("INPUTFILE=/dev/null");
-                const char *makemove = MakeMove(tmpmove);
+                SetEnv("SENDER",UserAddress(player));
+                SetEnv("INPUTFILE","/dev/null");
+                const char *makemove = NULL;
+                if (StripMoveNumber(&tmpmove[0]))
+                    makemove = MakeMove(tmpmove.c_str());
                 if (makemove==NULL) {
+                    // go back to the position before the queued move
+                    int previous = previous_moves;
+                    Read(boardno);
+                    previous_moves = previous;
+                    player = players[CurrentPlayer()];
                     Mail mail(boardno);
-                    mail.Add(player);
+                    mail.AddUser(player);
                     FILE *fp = mail.fp();
                     fprintf(fp,"Subject: Unexpected error (%s Board %s)\n\n",GameType(),boardno);
 					MIME_Header(fp);
-                    fprintf(fp,"Queued move \"%s\" was found but is illegal\n",tmpmove);
-                    free(tmpmove);
+                    fprintf(fp,"Queued move \"%s\" was found but is illegal\n",queued.c_str());
                     Print(fp,"Error",1);
-                    break;
                 }
-                free(tmpmove);
+                SetEnv("SENDER",had_sender ? sender.c_str() : NULL);
+                SetEnv("INPUTFILE",had_input ? input.c_str() : NULL);
+                if (makemove==NULL)
+                    continue;	// the player may have to pass
                 moves.Add(makemove);
                 PrepareMove();
             } else if (MustSkip()) {
@@ -1287,7 +1394,7 @@ int Game::NextPlayer(const char *&winner)
                 const char *makemove = MakeMove(move);
                 if (makemove==NULL) {
                     Mail mail(boardno);
-                    mail.Add("rrognlie@gamerz.net");
+                    mail.Add(AdminAddress());
                     FILE *fp = mail.fp();
                     fprintf(fp,"Subject: Unexpected error (%s Board %s)\n\n",GameType(),boardno);
 					MIME_Header(fp);
@@ -1343,6 +1450,9 @@ void Game::GameOver(const char *winner)
     int points = GameValue(winner);
     status.SetWinner(winner,points);
     pending.Init();
+    // Save the result before rating it, so that a failure in between cannot
+    // lead to the game being finished, and rated, a second time.
+    Write();
     if (isdigit(boardno[strlen(boardno)-1])) {
         // Update Ratings
         Ratings ratings(GameType());
@@ -1373,13 +1483,18 @@ int Game::Scan(int argc,char **argv,int (Game::*fct)(char *who,FILE *fp),char *w
     success.Init();
     failure.Init();
     char *ptr = (argc>0) ? strrchr (*argv, '#') : (char *)NULL;
+    // Only showing makes sense for an earlier position.  Anything else would
+    // write it back.
+    int past_ok = (fct == &Game::doShow || fct == &Game::doGames);
     if (ptr) *ptr++ = '\0';
-    int is_board = Read(*argv);
+    int is_board = (argc > 0) && Read(*argv);
+    // a number that is not a userid must be meant as a board
+    int as_boards = is_board || (argc > 0 && isdigit(**argv) && !CanonicalUserid(*argv));
     if (ptr) ptr[-1] = '#';		// if we stripped '#', restore it
-    if (argc > 0 && is_board) {
+    if (as_boards) {
         // All args are board names
         while (argc > 0) {
-	    if ( is_board && (!ptr || Regenerate(atoi(ptr))) && (this->*fct)(who,fp) )
+	    if ( is_board && (!ptr || (past_ok && Regenerate(atoi(ptr)))) && (this->*fct)(who,fp) )
                 success.Add(*argv);
             else
                 failure.Add(*argv);
@@ -1427,7 +1542,7 @@ int Game::Scan(int argc,char **argv,int (Game::*fct)(char *who,FILE *fp),char *w
         if (restrict && play.Count()==0 && !tournament)
             return Error("This would generate too much mail -- please refine request");
         char cmd[256];
-        sprintf(cmd, "ls %s/games/%s | grep -v '~$'", getenv("PBMHOME"), GameType());
+        snprintf(cmd,sizeof(cmd), "ls %s/games/%s | grep -v '~$'", getenv("PBMHOME"), GameType());
         FILE *dirp = popen(cmd, "r");
 
         char entry[256];
@@ -1586,7 +1701,7 @@ int Game::Main(int argc,char **argv)
 int Game::Challenge(int argc, char **argv)
 {
     char fn[256];
-    sprintf(fn,"%s/games/%s/.special",getenv("PBMHOME"),GameType());
+    snprintf(fn,sizeof(fn),"%s/games/%s/.special",getenv("PBMHOME"),GameType());
     FILE *fp = f_open(fn,"r");
     int IsSpecial=(fp != NULL);
     // Check for correct number of users
@@ -1600,7 +1715,7 @@ int Game::Challenge(int argc, char **argv)
     players.Init();
     resigned.Init();
     while (argc > 0) {
-        if (CheckUserid(player=*argv,"") == BAD_USER)
+        if (CheckPlayer(*argv,"") == BAD_USER)
             invalid.Add(*argv);
         else if (limits.Limit(*argv)==REJECTALL) 
             dontwant.Add(*argv);
@@ -1662,7 +1777,7 @@ int Game::Challenge(int argc, char **argv)
         boardno = Strdup(boardstr);
     }
     else {
-        sprintf(fn,"%s/games/%s/.board",getenv("PBMHOME"),GameType());
+        snprintf(fn,sizeof(fn),"%s/games/%s/.board",getenv("PBMHOME"),GameType());
         fp = f_open(fn,"r");
         int boardnumber;
         if (fp) {
@@ -1675,7 +1790,7 @@ int Game::Challenge(int argc, char **argv)
         fprintf(fp,"%d\n",++boardnumber);
         f_close(fp);
         char boardstr[16];
-        sprintf(boardstr,"%d",boardnumber);
+        snprintf(boardstr,sizeof(boardstr),"%d",boardnumber);
         boardno = Strdup(boardstr);
     }
 
@@ -1703,15 +1818,13 @@ int Game::Challenge(int argc, char **argv)
     if (!NextPlayer(winner))
         GameOver(winner);
     // Check for "subscribe all"'s
-    sprintf(fn,"%s/games/%s/.subscribeall",getenv("PBMHOME"),GameType());
+    snprintf(fn,sizeof(fn),"%s/games/%s/.subscribeall",getenv("PBMHOME"),GameType());
     fp = f_open(fn,"r");
     if (fp!=NULL) {
-      char who[10];    
-      fscanf(fp,"%s",who);
-      while(!feof(fp)) {
-        if (subscribers.Has(who) < 0 && players.Has(who) < 0 && status.IsActive())
-          subscribers.Add(who);
-        fscanf(fp,"%s",who);
+      std::string who;
+      while (ReadLine(fp,who)) {
+        if (!who.empty() && subscribers.Has(who.c_str()) < 0 && players.Has(who.c_str()) < 0 && status.IsActive())
+          subscribers.Add(who.c_str());
       }
       f_close(fp);
     }
@@ -1851,6 +1964,9 @@ int Game::Show(int argc, char **argv)
     if (!Scan(argc,argv,&Game::doShow,getenv("SENDER"),NULL,success,failure,1))
         return 0;
 
+    if (!success.Count() && !failure.Count())
+        return Error("No matching %s boards were found",GameType());
+
     if (failure.Count()) {
         int i;
         Mail mail;
@@ -1879,7 +1995,7 @@ int Game::ShowAs(int argc, char **argv)
     if (argc < 3)
         return Error("Syntax is \"%s showas <userid> <password> <board>...<board>\"",GameType());
 
-    switch (CheckUserid(player=argv[0],argv[1])) {
+    switch (CheckPlayer(argv[0],argv[1])) {
         case BAD_PASSWORD: return Error("Invalid password entered");
         case BAD_USER: return Error("Invalid userid entered");
         case GOOD_USER: ;
@@ -1891,8 +2007,8 @@ int Game::ShowAs(int argc, char **argv)
 
 int Game::doResign(const char *w, int forfeit)
 {
-    char who[50];
-    strcpy(who,w); // We may need to delete player[i] and thereby corrupt w.
+    std::string whocopy = w; // We may need to delete player[i] and thereby corrupt w.
+    const char *who = whocopy.c_str();
     current_player = CurrentPlayer();
     if (Strcmp(players[current_player],who))
         current_player = players.Has(who);
@@ -1910,7 +2026,7 @@ int Game::doResign(const char *w, int forfeit)
         if (players.Count() == 1) {
             /* Only one player left: remove game */
             char fn[256];
-            sprintf(fn,"%s/games/%s/%s",getenv("PBMHOME"),GameType(),boardno);
+            snprintf(fn,sizeof(fn),"%s/games/%s/%s",getenv("PBMHOME"),GameType(),boardno);
             unlink(fn);
             UpdateActiveCount(0);  // normally called by Game::Write()
 	    UpdateGameList(1);
@@ -1965,7 +2081,7 @@ int Game::doResign(const char *w, int forfeit)
             } else {
                 /* attempt to start over failed; remove the board */
                 char fn[256];
-                sprintf(fn,"%s/games/%s/%s",getenv("PBMHOME"),GameType(),boardno);
+                snprintf(fn,sizeof(fn),"%s/games/%s/%s",getenv("PBMHOME"),GameType(),boardno);
                 unlink(fn);
                 UpdateActiveCount(0);  // normally called by Game::Write()
 		UpdateGameList(1);
@@ -2104,7 +2220,7 @@ int Game::Resign(int argc, char **argv)
     if (!Read(argv[0]))
         return Error("%s board %s not found",GameType(),argv[0]);
 
-    switch (CheckUserid(player=argv[1],argv[2])) {
+    switch (CheckPlayer(argv[1],argv[2])) {
     case BAD_PASSWORD: return Error("Invalid password entered");
     case BAD_USER: return Error("Invalid userid entered");
     }
@@ -2129,24 +2245,15 @@ int Game::Resign(int argc, char **argv)
 //   3. changed Print to PrintAs(AS_SUBSCRIBER, i)
 //   4. added a comment to another Print
 //  - akur
-int Game::doMove(const char *move)
+int Game::doMove(const char *m)
 {
-    char who[50];
-    strcpy(who,players[current_player]);
+    std::string whocopy = players[current_player];
+    const char *who = whocopy.c_str();
+    std::string movecopy = m;
+    char *move = &movecopy[0];
 
-    char *ptr = (char *) strrchr(move,'#');
-    if (ptr != NULL && *(ptr + 1) != '\0') {
-        int moveno;
-        if (sscanf(ptr+1,"%d",&moveno) != 1)
-            return Error("Invalid move number %s specified",ptr+1);
-        if (SequentialMoves() && moveno != moves.Count()+1)
-            return Error("Move %s received as move #%d",move,moves.Count()+1);
-        if (!SequentialMoves() && moveno != moves.Count()/players.Count()+1)
-            return Error("Move %s received as move #%d",move,moves.Count()/players.Count()+1);
-        *ptr = '\0';
-    }
-    else
-        ptr = NULL;
+    if (!StripMoveNumber(move))
+        return 0;
 
     const char *formatted_move;
     if (!Strcmp(move,"pass") || !Strcmp(move,SkipMove()))
@@ -2230,7 +2337,7 @@ int Game::Move(char *movetype, int argc, char **argv)
     if (!Read(argv[0]))
         return Error("%s board %s not found",GameType(),argv[0]);
 
-    switch (CheckUserid(player=argv[1],argv[2])) {
+    switch (CheckPlayer(argv[1],argv[2])) {
     case BAD_PASSWORD: return Error("Invalid password entered");
     case BAD_USER: return Error("Invalid userid entered");
     }
@@ -2287,10 +2394,14 @@ int Game::Move(char *movetype, int argc, char **argv)
 	int days,hr,min,sec;
 	ConvertTime(timer[current_player],days,hr,min,sec);
     if (TotalTimeAllowed() && days >= TotalTimeAllowed()) {
-        if (SequentialMoves() && !Strcmp(argv[1],players[current_player])) {
+        if (SequentialMoves()) {
+			// It is the player on turn who is out of time, whoever sent this
+			std::string late = players[current_player];
 			comment.Init();
-			comment.Add("You used too much time");
-			comment.GetNew(argv[1],1);
+			comment.Add(Format("%s used too much time",late.c_str()).c_str());
+			if (late == argv[1])
+				comment.GetNew(argv[1],1);
+			return doResign(late.c_str(),1);
 		}
         else if (!SequentialMoves()) {
 			// check whether anyone else's time is longer
@@ -2355,7 +2466,7 @@ int Game::Chat(int argc, char **argv)
     if (!Read(argv[0]))
         return Error("%s board %s not found",GameType(),argv[0]);
 
-    switch (CheckUserid(player=argv[1],argv[2])) {
+    switch (CheckPlayer(argv[1],argv[2])) {
     case BAD_PASSWORD: return Error("Invalid password entered");
     case BAD_USER: return Error("Invalid userid entered");
     }
@@ -2411,7 +2522,7 @@ int Game::Submit(int argc, char **argv)
     if (!Read(argv[0]))
         return Error("%s board %s not found",GameType(),argv[0]);
 
-    switch (CheckUserid(player=argv[1],argv[2])) {
+    switch (CheckPlayer(argv[1],argv[2])) {
     case BAD_PASSWORD: return Error("Invalid password entered");
     case BAD_USER: return Error("Invalid userid entered");
     }
@@ -2422,15 +2533,8 @@ int Game::Submit(int argc, char **argv)
     if (Strcmp(argv[1],players[CurrentPlayer()]))
         return Error("It is not your move");
 
-    char *ptr = strrchr(argv[3],'#');
-    if (ptr != NULL && *(ptr + 1) != '\0') {
-        int moveno;
-        if (sscanf(ptr+1,"%d",&moveno) != 1 || moveno != moves.Count()+1)
-            return Error("Move %s received as move #%d",argv[3],moves.Count()+1);
-        *ptr = '\0';
-    }
-    else
-        ptr = NULL;
+    if (!StripMoveNumber(argv[3]))
+        return 0;
 
     submitted.Init().Add(argv[3]);
 
@@ -2450,6 +2554,7 @@ int Game::Submit(int argc, char **argv)
     if (!move) return 0;
 
     /* Now make the board changes that are temporary: Adding move, setting winner */
+    int submitter = CurrentPlayer();
     moves.Add(move);
     previous_moves = moves.Count();
     PrepareMove();
@@ -2466,7 +2571,7 @@ int Game::Submit(int argc, char **argv)
         mail.Add(getenv("SENDER"));
     }
     player=argv[1];
-    PrintAs(mail.fp(), "Submit", AS_PLAYER, CurrentPlayer(-1));
+    PrintAs(mail.fp(), "Submit", AS_PLAYER, submitter);
 
     return 1;
 }
@@ -2482,7 +2587,7 @@ int Game::Confirm(int argc, char **argv)
     if (!Read(argv[0]))
         return Error("%s board %s not found",GameType(),argv[0]);
 
-    switch (CheckUserid(player=argv[1],argv[2])) {
+    switch (CheckPlayer(argv[1],argv[2])) {
     case BAD_PASSWORD: return Error("Invalid password entered");
     case BAD_USER: return Error("Invalid userid entered");
     }
@@ -2496,10 +2601,8 @@ int Game::Confirm(int argc, char **argv)
     if (Strcmp(argv[1],players[CurrentPlayer()]))
         return Error("It is not your move");
 
-    char move[1024];
-    strcpy(move, submitted[0]);
     current_player = CurrentPlayer();
-    return doMove(move);
+    return doMove(std::string(submitted[0]).c_str());
 }
 
 //  changes:
@@ -2523,8 +2626,20 @@ int Game::doSwap(const char *who)
     players.Add(players[0]).DeleteIndex(0);
     resigned.Add(resigned[0]).DeleteIndex(0);
     timer.Add(timer[0]).DeleteIndex(0);
+    pending.Add(pending[0]).DeleteIndex(0);
+    syncmoves.Add(syncmoves[0]).DeleteIndex(0);
 
     comment.GetNew(who);
+
+    // Queued moves were meant for the other side, so drop them.  A queued
+    // resignation still stands.
+    for (int q=0 ; q<players.Count() ; q++) {
+        if (!pending[q] && syncmoves[q] && Strcmp(syncmoves[q],""))
+            comment.Add(Format("PBeM Server writes:\nThe move queued by %s was cancelled by the swap.",players[q]).c_str());
+        syncmoves.Change(q, pending[q] ? "Resign" : "");
+    }
+    if (pending[CurrentPlayer()])
+        return doResign(players[CurrentPlayer()]);
 
     Write();
     UpdateGameList(0);
@@ -2688,10 +2803,18 @@ int Game::doProposeUndo(const char *who)
 int Game::doUndo(int numdo)
 {
 	if (numdo == 0) {
-		numdo = -1;
-		if (!SequentialMoves())
+		if (SequentialMoves()) {
+			// Undo the last move that somebody chose to make.  Stopping at a
+			// pass the server made for a player would leave that player on
+			// turn with no legal move.
+			numdo = MAX(moves.Count()-1,0);
+			while (numdo > 0 && isSkipMove(moves[numdo]) &&
+			       (!CanPass() || resigned[numdo%players.Count()]))
+				numdo--;
+		} else
 			numdo = -(players.Count());
 	}
+	submitted.Init();
 	if (Regenerate(numdo)) {
 		clock[1] = clock[2] = official_time;	// as if a move just happened
 		comment.Add("\nPBeM Server writes:\nUNDO Successful!");
@@ -2712,7 +2835,7 @@ int Game::Swap(int argc, char **argv)
     if (!Read(argv[0]))
         return Error("%s board %s not found",GameType(),argv[0]);
 
-    switch (CheckUserid(player=argv[1],argv[2])) {
+    switch (CheckPlayer(argv[1],argv[2])) {
     case BAD_PASSWORD: return Error("Invalid password entered");
     case BAD_USER: return Error("Invalid userid entered");
     }
@@ -2735,7 +2858,7 @@ int Game::Preview(int argc, char **argv)
 {
     is_previewing = 1;
 
-    if (argc < 0)
+    if (argc < 1)
         return Error("Syntax is \"%s preview <board>|(new <numplayers>) <move> ... <move>\"",GameType());
 
     if (!CanPreview())
@@ -2743,7 +2866,7 @@ int Game::Preview(int argc, char **argv)
 
     if (Strcmp(*argv,"new") == 0) {
         argc--,argv++;
-        if (argc < 0)
+        if (argc < 1)
             return Error("Syntax is \"%s preview <board>|(new <numplayers>) <move> ... <move>\"",GameType());
         boardno = Strdup("Preview");
         int numplayers = atoi(*argv);
@@ -2765,10 +2888,11 @@ int Game::Preview(int argc, char **argv)
         if (!Init())
             return 0;
         status.SetNormal();
+        syncmoves.Init(players.Count());
         InitClock(0);
         const char *winner;
         if (!NextPlayer(winner))
-            GameOver(winner);
+            status.SetWinner(winner,GameValue(winner));
     } else {
 		char *ptr = strrchr(*argv,'#');
         int moveno;
@@ -2842,7 +2966,7 @@ int Game::doGames(char *who, FILE *fp)
         fprintf(fp,"Board Move ");
         for (i = 0; i < MaxPlayers(); i++) {
             char p[100];
-            sprintf(p,PlayerNames(i),i+1);
+            snprintf(p,sizeof(p),PlayerNames(i),i+1);
             if (MaxPlayers() > 4)
                 fprintf(fp,"%-8s ",p);
             else
@@ -2900,16 +3024,18 @@ int Game::History(int argc, char **argv)
     FILE *fp = mail.fp();
     FILE *hp ;
 
-    sprintf(fn,"%s/history/%s",getenv("PBMHOME"),GameType());
+    snprintf(fn,sizeof(fn),"%s/history/%s",getenv("PBMHOME"),GameType());
     hp = fopen(fn,"r");
 
     fprintf(fp,"Subject: Historical List of %s games\n\n", GameType());
     fprintf(fp,"Historical List of %s games\n\n",GameType());
 
+    if (!hp)
+        fprintf(fp,"No games have finished yet\n");
     while (hp && fgets(fn,sizeof(fn),hp)) {
         fputs(fn,fp);
     }
-    fclose(hp);
+    if (hp) fclose(hp);
     return 1;
 }
 
@@ -2937,9 +3063,7 @@ int Game::Games(int argc, char **argv)
         int i;
         fprintf(fp,"\n\nThe following board%s not found:\n  ", failure.Count()!=1?"s were":" was");
         for (i = 0; i < failure.Count(); i++)
-            fprintf(fp," %s",success[i]);
-        if (!failure.Count())
-            fprintf(fp," None");
+            fprintf(fp," %s",failure[i]);
         fprintf(fp,"\n");
     }
     return res;
@@ -2951,7 +3075,7 @@ int Game::Help(int argc, char **argv)
         (void)argv;
     
     char cmd[256];
-    sprintf(cmd,"$PBMHOME/bin/help %s",GameType());
+    snprintf(cmd,sizeof(cmd),"$PBMHOME/bin/help %s",GameType());
     for (char *c = cmd + 15 ; *c ; c++)
         *c = tolower(*c);
     system(cmd);
@@ -2984,14 +3108,14 @@ int Game::Subscribe(int argc, char **argv)
     StringList success, failure;
     if (!Read(argv[0]) && Strcmp(*argv, "all")) {
         // Perhaps alternate syntax
-        if (CheckUserid(player=argv[0],argv[1]) != GOOD_USER)
+        if (CheckPlayer(argv[0],argv[1]) != GOOD_USER)
             return Error("%s board %s not found",GameType(),argv[0]);
         if (!Scan(argc-2,argv+2,&Game::doSubscribe,argv[0],NULL,success,failure))
             return 0;
         who = argv[0];
         all = !Strcmp(argv[2],"all");
     } else {
-        switch (CheckUserid(player=argv[1],argv[2])) {
+        switch (CheckPlayer(argv[1],argv[2])) {
 	case BAD_PASSWORD: return Error("Invalid password entered");
         case BAD_USER: return Error("Invalid userid entered");
         }
@@ -3001,15 +3125,13 @@ int Game::Subscribe(int argc, char **argv)
         all = !Strcmp(argv[0],"all");
     }
     if(all){
-      char cmd[256];
-      sprintf(cmd,"grep -qs '^%s$' $PBMHOME/games/%s/.subscribeall",who,GameType());
-      if(system(cmd)){
-	char filename[256];
-	FILE *fp;
-	sprintf(filename,"%s/games/%s/.subscribeall",getenv("PBMHOME"),GameType());
-	fp=fopen(filename,"a");
-	fprintf(fp,"%s\n",who);
-	fclose(fp);
+      std::string fn = Format("%s/games/%s/.subscribeall",getenv("PBMHOME"),GameType());
+      if (!FileHasLine(fn,who)) {
+	FILE *fp=fopen(fn.c_str(),"a");
+	if (fp) {
+	  fprintf(fp,"%s\n",who);
+	  fclose(fp);
+	}
       }
     }
     Mail mail;
@@ -3052,14 +3174,14 @@ int Game::Unsubscribe(int argc, char **argv)
     StringList success, failure;
     if (!Read(argv[0]) && Strcmp(*argv, "all")) {
         // Perhaps alternate syntax
-        if (CheckUserid(player=argv[0],argv[1]) != GOOD_USER)
+        if (CheckPlayer(argv[0],argv[1]) != GOOD_USER)
             return Error("%s board %s not found",GameType(),argv[0]);
         if (!Scan(argc-2,argv+2,&Game::doUnsubscribe,argv[0],NULL,success,failure))
             return 0;
         who = argv[0];
         all = !Strcmp(argv[2],"all");
     } else {
-        switch (CheckUserid(player=argv[1],argv[2])) {
+        switch (CheckPlayer(argv[1],argv[2])) {
         case BAD_PASSWORD: return Error("Invalid password entered");
         case BAD_USER: return Error("Invalid userid entered");
         }
@@ -3069,15 +3191,19 @@ int Game::Unsubscribe(int argc, char **argv)
         all = !Strcmp(argv[0],"all");
     }
     if(all){
-      char cmd[256];
-      char fn[256];
-      sprintf(fn,"$PBMHOME/games/%s/.subscribeall",GameType());
-      sprintf(cmd,"mv %s %s.%d 2> /dev/null",fn,fn,getpid());
-      system(cmd);
-      sprintf(cmd,"grep -vs '^%s$' %s.%d >%s",who,fn,getpid(),fn);
-      system(cmd);
-      sprintf(cmd,"rm -f %s.%d",fn,getpid());
-      system(cmd);
+      std::string fn = Format("%s/games/%s/.subscribeall",getenv("PBMHOME"),GameType());
+      std::string tmpn = fn+".new";
+      std::string line;
+      FILE *rp = fopen(fn.c_str(),"r");
+      FILE *wp = rp ? fopen(tmpn.c_str(),"w") : NULL;
+      if (wp) {
+	while (ReadLine(rp,line))
+	  if (line != who)
+	    fprintf(wp,"%s\n",line.c_str());
+	if (!fclose(wp))
+	  rename(tmpn.c_str(),fn.c_str());
+      }
+      if (rp) fclose(rp);
     }
     Mail mail;
     mail.AddUser(player=who);
@@ -3104,7 +3230,7 @@ int Game::Accept(int argc, char **argv)
     if (argc != 2)
         return Error("Syntax is \"%s accept <userid> <password>\"",GameType());
 
-    switch (CheckUserid(player=argv[0],argv[1])) {
+    switch (CheckPlayer(argv[0],argv[1])) {
     case BAD_PASSWORD: return Error("Invalid password entered");
     case BAD_USER: return Error("Invalid userid entered");
     }
@@ -3134,7 +3260,7 @@ int Game::Reject(int argc, char **argv)
     if (argc != 2)
         return Error("Syntax is \"%s reject <userid> <password>\"",GameType());
 
-    switch (CheckUserid(player=argv[0],argv[1])) {
+    switch (CheckPlayer(argv[0],argv[1])) {
     case BAD_PASSWORD: return Error("Invalid password entered");
     case BAD_USER: return Error("Invalid userid entered");
     }
@@ -3161,7 +3287,7 @@ int Game::Reject(int argc, char **argv)
 
 int Game::Limit(int argc, char **argv)
 {
-        switch (CheckUserid(player=argv[0],argv[1])) {
+        switch (CheckPlayer(argv[0],argv[1])) {
         case BAD_PASSWORD: return Error("Invalid password entered");
         case BAD_USER: return Error("Invalid userid entered");
         }
@@ -3232,7 +3358,7 @@ int Game::Limit(int argc, char **argv)
 
 int Game::Seek(int argc, char **argv)
 {
-        switch (CheckUserid(player=argv[0],argv[1])) {
+        switch (CheckPlayer(argv[0],argv[1])) {
         case BAD_PASSWORD: return Error("Invalid password entered");
         case BAD_USER: return Error("Invalid userid entered");
         }
@@ -3291,7 +3417,7 @@ int Game::Notify(int argc, char **argv)
 	if (argc<2)
         return Error("Syntax is \"%s notify <userid> <password> [<board>...]\"",GameType());
 
-    switch (CheckUserid(player=argv[0],argv[1])) {
+    switch (CheckPlayer(argv[0],argv[1])) {
     case BAD_PASSWORD: return Error("Invalid password entered");
     case BAD_USER: return Error("Invalid userid entered");
     }
@@ -3370,25 +3496,25 @@ int Game::Kill(int forfeit,int who)
     switch (forfeit) {
     case 0: // player left the server
         comment.Add("Player deleted from server.");
-        sprintf(cmt,"%s forfeits on %s board %s.", players[who], GameType(), boardno);
+        snprintf(cmt,sizeof(cmt),"%s forfeits on %s board %s.", players[who], GameType(), boardno);
         comment.Add(cmt);
         break;
     case 1: // player did not move for 3 weeks (or more)
-        sprintf(cmt, "Player has not moved in %d days.", days);
+        snprintf(cmt,sizeof(cmt), "Player has not moved in %d days.", days);
         comment.Add(cmt);
-        sprintf(cmt,"%s forfeits on %s board %s.", players[who], GameType(), boardno);
+        snprintf(cmt,sizeof(cmt),"%s forfeits on %s board %s.", players[who], GameType(), boardno);
         comment.Add(cmt);
         break;
     case 2: // player used too much time
-        sprintf(cmt, "Player exceeded total time limit of %d days.", TotalTimeAllowed());
+        snprintf(cmt,sizeof(cmt), "Player exceeded total time limit of %d days.", TotalTimeAllowed());
         comment.Add(cmt);
-        sprintf(cmt,"%s forfeits on %s board %s.", players[who], GameType(), boardno);
+        snprintf(cmt,sizeof(cmt),"%s forfeits on %s board %s.", players[who], GameType(), boardno);
         comment.Add(cmt);
         break;
 	case 3: // player did not accept/reject draw within ForfeitTime()
-		sprintf(cmt, "Player has not accepted or rejected the proposed draw in %d days.", days);
+		snprintf(cmt,sizeof(cmt), "Player has not accepted or rejected the proposed draw in %d days.", days);
 		comment.Add(cmt);
-		sprintf(cmt, "%s auto-accepts on %s board %s.", players[who], GameType(), boardno);
+		snprintf(cmt,sizeof(cmt), "%s auto-accepts on %s board %s.", players[who], GameType(), boardno);
 		comment.Add(cmt);
 		break;
     }
@@ -3443,7 +3569,7 @@ int Game::Nag(int who)
         fprintf(fp,"\n");
         fprintf(fp,"You will find the board attached at the end of this letter.\n");
         fprintf(fp,"\n");
-        fprintf(fp,"Richard\n");
+        fprintf(fp,"%s\n",AdminName());
         fprintf(fp,"\n");
         PrintAs(fp,"Nag", AS_PLAYER, who);
     }
@@ -3496,13 +3622,13 @@ int Game::Cleanup(int argc, char **argv)
 
     /* cleanup .* entries */
     printf("%s: %scleanup\n",GameType(),(daily?"daily ":""));
-    sprintf(cmd, "find %s/games/%s \\( -name '.[1-9][0-9]*' -o -name '.[a-z][1-9][0-9]*' -o -name '.[1-9][0-9]*[a-z]' -o -name '.[a-z][1-9][0-9]*[a-z]' \\) -exec rm -f {} \\;", getenv("PBMHOME"), GameType());
+    snprintf(cmd,sizeof(cmd), "find %s/games/%s \\( -name '.[1-9][0-9]*' -o -name '.[a-z][1-9][0-9]*' -o -name '.[1-9][0-9]*[a-z]' -o -name '.[a-z][1-9][0-9]*[a-z]' \\) -exec rm -f {} \\;", getenv("PBMHOME"), GameType());
     system(cmd);
 
     /* first Check for "Dead" boards... Active.  BoardAge > ForfeitTime() */
     /* now Check for "Old" boards... Not Active.  BoardAge > 14 days */
     /* now Check for "Stale" boards... Active.  BoardAge > NagTime() */
-    sprintf(cmd, "ls %s/games/%s | grep -v '~$'", getenv("PBMHOME"), GameType());
+    snprintf(cmd,sizeof(cmd), "ls %s/games/%s | grep -v '~$'", getenv("PBMHOME"), GameType());
     FILE *dirp = popen(cmd, "r");
     if (!dirp) {
             fprintf(stderr,"Unable to: %s\n",cmd);
@@ -3514,10 +3640,10 @@ int Game::Cleanup(int argc, char **argv)
         if (cr)    *cr = '\0';
 
 
+        if (!Read(dp))    continue;
+
         if (daily && (isdigit(dp[0]) || !isdigit(dp[strlen(dp)-1])) && (ForfeitTime() != 21 || NagTime() != 7))
             continue;
-
-        if (!Read(dp))    continue;
 
         printf("DEBUG: scanning %s\n",dp);
 
@@ -3566,18 +3692,12 @@ int Game::Cleanup(int argc, char **argv)
 // conclusion: we should nag all stallers, instead of CurrentPlayer()
 			for (int i=0 ; i<players.Count() ; i++) {
 				// check each player that has not voted...
-				char cmd[256];
 				char *whosturn = players[i];
 				int onvacation=0, backfromvacation=0;
 	
 				if (accepters.Has(players[i]) >= 0) continue;
 	
-				sprintf(cmd,"grep -q '^%s ' $PBMHOME/etc/vacation",whosturn);
-				onvacation = (system(cmd) == 0);
-                if (!onvacation) {
-                    sprintf(cmd,"grep -q '^#%s ' $PBMHOME/etc/vacation",whosturn);
-                    backfromvacation = (system(cmd) == 0);
-                }
+				onvacation = OnVacation(whosturn,backfromvacation);
 				if (!onvacation && !backfromvacation && days >= ForfeitTime()) {
 					printf("DEBUG: Kill(3,%d) %s: %s is dead.  (%d vs %d)  %s's turn.  \n",i,GameType(),dp,days,ForfeitTime(),whosturn);
                     //scanf("%s",yn)
@@ -3602,17 +3722,17 @@ int Game::Cleanup(int argc, char **argv)
 		if (!status.IsActive()) {
 			if (days > 14) {
 				char fn[1024];
-				sprintf(fn,"%s/games/%s/%s", getenv("PBMHOME"), GameType(), dp);
+				snprintf(fn,sizeof(fn),"%s/games/%s/%s", getenv("PBMHOME"), GameType(), dp);
 				printf("%s: %s: Game Over",GameType(),dp);
 				if (dp[0] >= 'a' && dp[0] <= 'z') {
 					char nfn[1024];
-					sprintf(nfn,"%s/games/%s-tourney/%s", getenv("PBMHOME"), GameType(), dp);
+					snprintf(nfn,sizeof(nfn),"%s/games/%s-tourney/%s", getenv("PBMHOME"), GameType(), dp);
 					rename(fn,nfn);
 					printf("  Saved to %s",nfn);
 				}
 				else {
 					char nfn[1024];
-					sprintf(nfn,"%s/games/%s-archive/%s", getenv("PBMHOME"), GameType(), dp);
+					snprintf(nfn,sizeof(nfn),"%s/games/%s-archive/%s", getenv("PBMHOME"), GameType(), dp);
 					rename(fn,nfn);
 					printf("  archived");
 				}
@@ -3624,17 +3744,11 @@ int Game::Cleanup(int argc, char **argv)
 
 		// sequential move nags
 		if (SequentialMoves()) {
-			char cmd[256];
 			char *whosturn = players[CurrentPlayer()];
 			int onvacation = 0;
 			int backfromvacation = 0;
 
-			sprintf(cmd,"grep -q '^%s ' %s/etc/vacation",whosturn,getenv("PBMHOME"));
-			onvacation = (system(cmd) == 0);
-			if (!onvacation) {
-                sprintf(cmd,"grep -q '^#%s ' %s/etc/vacation",whosturn,getenv("PBMHOME"));
-                backfromvacation = (system(cmd) == 0);
-            }
+			onvacation = OnVacation(whosturn,backfromvacation);
             //printf("onvacation %d  backfrom %d  days %d\n",onvacation,backfromvacation,days);
             //fflush(stdout);
 			//scanf("%s",yn);
@@ -3660,15 +3774,12 @@ int Game::Cleanup(int argc, char **argv)
 		// simultaneous move nags
 		if (!SequentialMoves()) {
 			for (int i=0 ; i<players.Count() ; i++) {	// check each player that has not moved...
-				char cmd[256];
 				char *whosturn = players[i];
-				int onvacation;
+				int onvacation, backfromvacation;
 	
 				if (hasmoved[i] || resigned[i])	continue;
 	
-				fprintf(stderr,"%s: grep '^%s ' %s/etc/vacation >/dev/null 2>&1\n",dp,whosturn,getenv("PBMHOME"));
-				sprintf(cmd,"grep '^%s ' %s/etc/vacation >/dev/null 2>&1\n",whosturn,getenv("PBMHOME"));
-				onvacation = (system(cmd) == 0);
+				onvacation = OnVacation(whosturn,backfromvacation);
 				if (!onvacation && days >= ForfeitTime()) {
 					printf("DEBUG: Y Kill(1,%d) %s: %s is dead.  (%d vs %d)  %s's turn.  \n",i,GameType(),dp,days,ForfeitTime(),whosturn);
 					//scanf("%s",yn);
@@ -3708,8 +3819,13 @@ int Game::Error(const char *msg, ...)
         //mail.AddUser(player);
     //}
     FILE *fp = mail.fp();
-    if (print_board_on_error) {
+    if (print_board_on_error && boardno) {
+        // player may point into the list that Read() replaces
+        std::string who = player ? player : "";
+        int had_player = player != NULL;
         Read(boardno);
+        if (had_player)
+            player = Strdup(who.c_str());
         fprintf(fp,"Subject: %s Board %s Error\n\n",GameType(),boardno);
 		MIME_Header(fp);
         vfprintf(fp,msg,marker);
@@ -3725,7 +3841,7 @@ int Game::Error(const char *msg, ...)
     }
     fprintf(fp,"\n\nOriginal message follows:\n");
 
-    FILE *oldmailfp = f_open(getenv("INPUTFILE"), "r");
+    FILE *oldmailfp = getenv("INPUTFILE") ? f_open(getenv("INPUTFILE"), "r") : NULL;
     if (oldmailfp) {
         char line[256];
         while (fgets(line,sizeof(line),oldmailfp))
@@ -3752,7 +3868,7 @@ int Game::DecodeDigits(const char *s, int &value)
 const char *Game::EncodeDigits(int value)
 {
     static char s[20];
-    sprintf(s,"%d",value);
+    snprintf(s,sizeof(s),"%d",value);
     return s;
 }
 

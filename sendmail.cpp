@@ -21,9 +21,23 @@
 
 #include "file.h"
 #include "sendmail.h"
+#include "strutl.h"
 
 
 static time_t localtimer = time(NULL);
+
+static const char *Setting(const char *name, const char *dflt)
+{
+	const char *value = getenv(name);
+	return value && *value ? value : dflt;
+}
+
+const char *ServerAddress(void)
+	{ return Setting("PBMSERVERADDR","Richard's PBeM Server <pbmserv@gamerz.net>"); }
+const char *AdminAddress(void)
+	{ return Setting("PBMADMINADDR","rrognlie@gamerz.net"); }
+const char *AdminName(void)
+	{ return Setting("PBMADMINNAME","Richard"); }
 
 Mail::Mail(char *bn, const int ad)
 {
@@ -36,7 +50,11 @@ Mail::~Mail()
 {
 	if (_fp) {
 		MIME_Footer(_fp,append_ad);
-		pclose(_fp);
+		// stdout is shared by every message, so it has to stay open
+		if (_fp == stdout)
+			fflush(_fp);
+		else
+			pclose(_fp);
 	}
 }
 
@@ -48,15 +66,8 @@ FILE *Mail::fp(char *from)
     int i;
 	int count=0;
 
-	char mailcmd[255] = "";
-	char *sendmail = getenv("PBMSENDMAIL");
-	if (sendmail && strlen(sendmail) > 0) {
-		strcpy(mailcmd,sendmail);
-	} else {
-		strcpy(mailcmd,"/home/PBM/pbmserv/bin/sendmail -t");
-		//strcpy(mailcmd,"/usr/sbin/sendmail -t");
-	}
-	
+	const char *mailcmd = Setting("PBMSENDMAIL","/home/PBM/pbmserv/bin/sendmail -t");
+
     if (Count() != 0) 
     {
             while (count < 60 && (_fp = popen(mailcmd,"w")) == NULL) {
@@ -73,7 +84,7 @@ FILE *Mail::fp(char *from)
     }
 
 	if (!from)
-		fprintf(_fp,"From: %s\n",SERVERADDR);
+		fprintf(_fp,"From: %s\n",ServerAddress());
 	else
 		fprintf(_fp,"From: %s\n",from);
 
@@ -144,7 +155,7 @@ void MIME_Footer(FILE *fp,int append_ad)
 {
 	char *type   = getenv("CONTENTTYPE");
 	char *boundary = getenv("MIME_BOUNDARY");
-    char advfile[256];
+    std::string advfile = Format("%s/advertisement",getenv("PBMHOME"));
     char line[256];
     FILE *advfp;
 
@@ -152,16 +163,14 @@ void MIME_Footer(FILE *fp,int append_ad)
         !strcasecmp(type,"text/plain") || 
 		!strncasecmp(type,"text/plain;",11) ||
         !boundary) {
-        sprintf(advfile,"%s/advertisement",getenv("PBMHOME"));
-        advfp = f_open(advfile,"r");
+        advfp = f_open(advfile.c_str(),"r");
         while (append_ad && advfp && fgets(line,sizeof(line),advfp))
             fputs(line,fp);
 	if (advfp) f_close(advfp);
 	return;
     }
 
-    sprintf(advfile,"%s/advertisement",getenv("PBMHOME"));
-    advfp = f_open(advfile,"r");
+    advfp = f_open(advfile.c_str(),"r");
     if (append_ad && advfp) {
         fprintf(fp,"--%s\n",boundary);
         fprintf(fp,"Content-Type: text/plain\n");

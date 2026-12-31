@@ -51,12 +51,14 @@ static void UpdateHistory(const char *gametype, const char *winner,
 	// Also write to the history list. The format is new because
 	// of multi player games:
 	// "time board winner points players"
-	char fn[256];
-	sprintf(fn,"%s/history/%s",getenv("PBMHOME"),gametype);
+	char fn[1024];
+	snprintf(fn,sizeof(fn),"%s/history/%s",getenv("PBMHOME"),gametype);
 	FILE *fp = f_open(fn,"a");
 	time_t clock = time(NULL);
 	struct tm *ts = localtime(&clock);
 	strftime(fn,sizeof(fn),TIMEFORMAT,ts);
+	if (!fp)
+		return;
 	fprintf(fp,"%s %-5s %-10s %2d",fn,board,winner?winner:"TIE",points);
 	int i;
 	for (i = 0; i < players.Count(); i++)
@@ -76,8 +78,8 @@ void Ratings::Read(StringList &players)
 	for (i = 0; i < players.Count(); i++)
 		p.Add(players[i]);
 
-	char fn[100];
-	sprintf(fn,"%s/ratings/%s", getenv("PBMHOME"), gametype);
+	char fn[1024];
+	snprintf(fn,sizeof(fn),"%s/ratings/%s", getenv("PBMHOME"), gametype);
 
 	before.Init();
 
@@ -85,13 +87,11 @@ void Ratings::Read(StringList &players)
 	if ((fp = f_open(fn,"r")) != NULL) {
 		before.Init();
 		char line[256];
-        char grepcmd[1024];
 		while (fgets(line,sizeof(line),fp)) {
 			char tname[256];
 			int twins,tlosses,tties,trating;
 			sscanf(line,"%s %d %d %d %d",tname,&twins,&tlosses,&tties,&trating);
-            sprintf(grepcmd,"grep -q ^%s: %s/etc/users",tname,getenv("PBMHOME"));
-            if (system(grepcmd) == 0) {
+            if (UserExists(tname)) {
                 int ix = p.Has(tname);
                 if (ix >= 0)
                     p.DeleteIndex(ix);
@@ -119,9 +119,9 @@ void Ratings::Write(void)
 	for (i = 0; i < after.Count(); i++)
 		p.Add(after.Name(i));
 
-	char fn1[100], fn2[100];
-	sprintf(fn1,"%s/ratings/%s", getenv("PBMHOME"),gametype);
-	sprintf(fn2,"%s.new", fn1);
+	char fn1[1024], fn2[1030];
+	snprintf(fn1,sizeof(fn1),"%s/ratings/%s", getenv("PBMHOME"),gametype);
+	snprintf(fn2,sizeof(fn2),"%s.new", fn1);
 
 	FILE *fp1, *fp2;
 	fp1 = f_open(fn1,"r");
@@ -205,6 +205,8 @@ int Ratings::NewRating(const char *name, int games2, int rating2, int outcome,
 		else			/* established */
 			value = effrat2 + 400*outcome;
 		newrating = (rating1*games1+value)/(games1+1) + (1720-rating1)/5;
+		if (outcome > 0 && newrating < rating1)	/* a win never costs points */
+			newrating = rating1;
 	} else {			/* Established against... */
 		double K = 32.;		/* established */
 		double w = .5 * (outcome+1);
@@ -452,24 +454,24 @@ void Ratings::GetChange(StringList &names, IntList &old, IntList &now)
 
 void TournamentStandings::Read(char *board)
 {
-	char fn[100];
-	sprintf(fn,"%s/standings/%s", getenv("PBMHOME"), gametype);
+	char fn[1024];
+	snprintf(fn,sizeof(fn),"%s/standings/%s", getenv("PBMHOME"), gametype);
 	char pool[256];
 	char *ch=pool;
 
 	FILE *fp;
 
-	strcpy(pool,board);
-	while (!isdigit(*ch))
+	snprintf(pool,sizeof(pool),"%s",board);
+	while (*ch && !isdigit(*ch))
 		ch++;
 	*ch = '\0';
 	if ((fp = f_open(fn,"r")) != NULL) {
 		standings.Init();
 		char line[256];
 		while (fgets(line,sizeof(line),fp)) {
-			char tpool[8],tname[256];
+			char tpool[256],tname[256];
 			int twins,tlosses,tties=0;
-			sscanf(line,"%[^:]:%[^:]:%d:%d:%d",tpool,tname,&twins,&tlosses,&tties);
+			sscanf(line,"%255[^:]:%255[^:]:%d:%d:%d",tpool,tname,&twins,&tlosses,&tties);
 			if (!strcmp(pool,"*") || !strcmp(pool,tpool))
 				standings.Add(tpool,tname,twins,tlosses,tties);
 		}
@@ -481,15 +483,15 @@ void TournamentStandings::Write(char *board)
 {
 	char pool[256];
 	char *ch=pool;
-	strcpy(pool,board);
-	while (!isdigit(*ch))
+	snprintf(pool,sizeof(pool),"%s",board);
+	while (*ch && !isdigit(*ch))
 		ch++;
 	*ch = '\0';
 
 	int putpool=0;
-	char fn1[100], fn2[100];
-	sprintf(fn1,"%s/standings/%s", getenv("PBMHOME"),gametype);
-	sprintf(fn2,"%s.new", fn1);
+	char fn1[1024], fn2[1030];
+	snprintf(fn1,sizeof(fn1),"%s/standings/%s", getenv("PBMHOME"),gametype);
+	snprintf(fn2,sizeof(fn2),"%s.new", fn1);
 
 	FILE *fp1, *fp2;
 	fp1 = f_open(fn1,"r");
@@ -558,7 +560,7 @@ void TournamentStandings::GameOver(const char *winner, StringList &players)
 
 void TournamentStandings::Display(FILE *fp)
 {
-	char tpool[8];
+	char tpool[256];
 	int anyties=0;
 
 	strcpy(tpool,"*");
@@ -587,7 +589,6 @@ void TournamentStandings::Display(FILE *fp)
 
 int Limits::Read(GameFile &game)
 {
-    char grepcmd[1024];
 	if (!game.GetEntry(Name()))
 		return 0;
 	Init();
@@ -596,14 +597,13 @@ int Limits::Read(GameFile &game)
 	int  tactive,tlimit,tseek,tinactiveplayer;
 	int  nm;
 	while ((buf = game.GetToken())) {
-		nm = sscanf(buf,"%s %d %d %d %d",tname,&tlimit,&tactive,&tseek,&tinactiveplayer);
+		nm = sscanf(buf,"%255s %d %d %d %d",tname,&tlimit,&tactive,&tseek,&tinactiveplayer);
 		if (nm<2) tlimit = REJECTALL;	// compatible with old .reject file
 		if (nm<3) tactive = 0;
 		if (nm<4) tseek = 0;
 		if (nm<5) tinactiveplayer = 0;
 
-		sprintf(grepcmd,"grep -q ^%s: %s/etc/users",tname,getenv("PBMHOME"));
-		if (system(grepcmd) == 0) {
+		if (UserExists(tname)) {
 		  name.Add(tname);
 		  limit.Add(tlimit);
 		  active.Add(tactive);
@@ -627,7 +627,7 @@ int Limits::Write(GameFile &game)
 			continue;
 		if (active[i]==0 && CheckUserid(name[i],"")==BAD_USER)
 			continue;
-		sprintf(buf,"%-32s %10d %10d %10d %10d",name[i],limit[i],active[i],seek[i],inactiveplayer[i]);
+		snprintf(buf,sizeof(buf),"%-32s %10d %10d %10d %10d",name[i],limit[i],active[i],seek[i],inactiveplayer[i]);
 		game.PutToken(buf);
 	}
 	game.Close();

@@ -268,6 +268,7 @@ protected:
     Notifiers notifiers;
     Limits limits;
     FILE *lfp;
+    int final_count_done;   // finished, and taken off the active counts
 
     Game()
         {
@@ -281,12 +282,22 @@ protected:
             current_player = 0;
             perspective = NULL;
             boardno = NULL;
+            lfp = NULL;
+            final_count_done = 0;
         }
     virtual ~Game()
         { }
 
     int LockFile(void);
     void UnlockFile(void);
+
+    // Check a userid and password, and set player.  The userid is replaced by
+    // the way it is spelled in the users file, or in the game if that differs.
+    int CheckPlayer(char *&userid, const char *password);
+    // Remove "#<number>" from the end of a move and check it is the number of
+    // the next move.  Returns 0, having reported the error, if it is not.
+    int StripMoveNumber(char *move);
+    int OnVacation(const char *userid, int &back);
 
     int Read(char *b);
     int Regenerate(int nmoves);

@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "gamefile.h"
+#include "strutl.h"
 
 
 char GameFile::begin = '(';
@@ -24,6 +25,9 @@ GameFile::GameFile()
 	file = NULL;
 	mode = 0;
 	eof = 0;
+	one = 0;
+	tok = NULL;
+	inentry = 0;
 }
 
 GameFile::~GameFile()
@@ -33,12 +37,13 @@ GameFile::~GameFile()
 
 int GameFile::Read(const char *gametype, const char *game)
 {
-	sprintf(line, "%s/games/%s/%s",getenv("PBMHOME"),gametype,game);
+	std::string name = Format("%s/games/%s/%s",getenv("PBMHOME"),gametype,game);
 	Close();
-	file = f_open(line,"r");
+	eof = 0;
+	file = f_open(name.c_str(),"r");
 	if (file) {
 		struct stat fs;
-		stat(line,&fs);
+		stat(name.c_str(),&fs);
 		modified = fs.st_mtime;
 		mode = 1; // read
 		GetLine();
@@ -50,10 +55,8 @@ void GameFile::GetLine(void)
 {
 	if (mode != 1)
 		return;
-	if (!fgets(line,sizeof(line),file))
+	if (!ReadLine(file,line))
 		eof = 1;
-	else
-		line[strlen(line)-1] = '\0';
 }
 
 int GameFile::GetEntry(const char *entry)
@@ -64,13 +67,13 @@ int GameFile::GetEntry(const char *entry)
 		return 0;
 	while (line[0] != begin && !eof)
 		GetLine();
-	if (eof || strncmp(line+1,entry,strlen(entry)))
+	if (eof || line.compare(1,strlen(entry),entry))
 		return 0;
-	one = (strlen(line+1) != strlen(entry));
+	one = (line.size()-1 != strlen(entry));
 	if (one) {
 		line[0] = '[';
-		line[strlen(line)-1] = '\0'; // remove the last ')'
-		tok = strtok(line+1+strlen(entry)," ");
+		line.erase(line.size()-1); // remove the last ')'
+		tok = strtok(&line[0]+1+strlen(entry)," ");
 	}
 	return 1;
 }
@@ -86,23 +89,23 @@ const char *GameFile::GetToken(void)
 		return t;
 	} else {
 		GetLine();
-		if (eof || (line[0]==end && line[1]=='\0'))
+		if (eof || (line.size()==1 && line[0]==end))
 			return NULL;
-		if (line[0] == escape && (line[1] == begin || line[1] == end || line[1] == escape))
-			return line+1;
+		if (line.size() > 1 && line[0] == escape && (line[1] == begin || line[1] == end || line[1] == escape))
+			return line.c_str()+1;
 	}
-	return line;
+	return line.c_str();
 }
 
 
 int GameFile::Write(const char *gametype, const char *game)
 {
-	sprintf(line, "%s/games/%s/%s", getenv("PBMHOME"),gametype,game);
-	sprintf(line+strlen(line)+1, "%s/games/%s/.%s", getenv("PBMHOME"),gametype,game);
-	unlink(line+strlen(line)+1);
-	rename(line,line+strlen(line)+1);
 	Close();
-	file = f_open(line,"w");
+	// Write to a temporary file.  Close() puts it in place once it is complete,
+	// so a crash or a full disk never damages the existing file.
+	path = Format("%s/games/%s/%s", getenv("PBMHOME"),gametype,game);
+	temp = Format("%s/games/%s/.%s.new", getenv("PBMHOME"),gametype,game);
+	file = f_open(temp.c_str(),"w");
 	if (file) {
 		mode = 2; // write
 		inentry = 0;
@@ -130,9 +133,18 @@ GameFile &GameFile::PutToken(const char *token)
 		return *this;
 	if (one)
 		fputc(' ', file);
-	if (!one && token[0] == begin || token[0] == end || token[0] == escape)
-		fputc(escape, file);
-	fputs(token, file);
+	int start = 1;	// at the start of a line?
+	for (const char *s = token; *s; s++) {
+		// Nothing in a token may look like the end of its entry.
+		if (one) {
+			fputc(*s=='\n' || *s=='\r' ? ' ' : *s, file);
+			continue;
+		}
+		if (start && (*s == begin || *s == end || *s == escape))
+			fputc(escape, file);
+		fputc(*s, file);
+		start = (*s == '\n');
+	}
 	if (!one)
 		fputc('\n', file);
 	return *this;
@@ -164,11 +176,30 @@ void GameFile::CloseEntry(void)
 
 int GameFile::Close(void)
 {
+	int ok = 1;
 	CloseEntry();
-	if (file && mode) {
+	if (file && mode == 2) {
+		ok = !fflush(file) && !ferror(file) && !fsync(fileno(file));
+		if (fclose(file))
+			ok = 0;
+		if (ok) {
+			// keep the previous version as a backup
+			size_t slash = path.rfind('/')+1;
+			std::string backup = path.substr(0,slash)+"."+path.substr(slash);
+			unlink(backup.c_str());
+#if defined(WIN32) && !defined(unix)
+			rename(path.c_str(),backup.c_str());
+#else
+			if (link(path.c_str(),backup.c_str())) { /* no previous version */ }
+#endif
+			ok = !rename(temp.c_str(),path.c_str());
+		}
+		if (!ok)
+			unlink(temp.c_str());
+	} else if (file && mode) {
 		f_close(file);
-		file = NULL;
-		mode = 0;
 	}
-	return 1;
+	file = NULL;
+	mode = 0;
+	return ok;
 }
