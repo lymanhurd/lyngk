@@ -78,6 +78,7 @@ var lyngkModule = (function() {
       drawLine(toCanvas(lineSources[i]), toCanvas(lineDestinations[i]), ctx);
     }
     drawStacks(readField("boardstring"), ctx);
+    drawCoordinates(ctx);
   }
 
   function drawLine(from, to, ctx) {
@@ -93,6 +94,19 @@ var lyngkModule = (function() {
     ctx.fillStyle = letterToFill[letter];
     ctx.fill();
     ctx.stroke();
+  }
+
+  // Labels each intersection the way moves are written, e.g., b4.  The label goes
+  // to the right, where it is clear of the lines and of any stack.
+  function drawCoordinates(ctx) {
+    ctx.font = "bold 12px sans-serif";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#444";
+    for (var i = 0; i < nodeList.length; i++) {
+      var center = toCanvas(boardPosition[nodeList[i]]);
+      ctx.fillText(nodeList[i].toLowerCase(), center[0] + pieceRadius + 3, center[1]);
+    }
   }
 
   // The board string lists each stack from bottom to top, with a | after each.
