@@ -9,6 +9,13 @@ typedef enum {
 
 UserStatus CheckUserid(const char *userid, const char *password);
 
+// The userid as it is spelled in the users file, or NULL if there is no such
+// user.  Case is ignored.
+const char *CanonicalUserid(const char *userid);
+
+// Is there a user with exactly this userid?
+int UserExists(const char *userid);
+
 const char *UserAddress(const char *userid);
 
 int DigestStatus(const char *userid);

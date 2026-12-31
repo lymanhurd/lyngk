@@ -4,7 +4,11 @@
 #include "lists.h"
 #include "chkuser.h"
 
-#define SERVERADDR "Richard's PBeM Server <pbmserv@gamerz.net>"
+// Who the server's mail is from, and who runs it.  These come from the
+// environment variables PBMSERVERADDR, PBMADMINADDR and PBMADMINNAME.
+const char *ServerAddress(void);
+const char *AdminAddress(void);
+const char *AdminName(void);
 
 void MIME_Header(FILE *fp);
 void MIME_Middle(FILE *fp);

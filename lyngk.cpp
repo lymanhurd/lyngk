@@ -46,6 +46,40 @@ static unsigned int BoardSeed(const char* name) {
   return seed;
 }
 
+// The random numbers used to shuffle.  A layout has to come out the same every
+// time a game is replayed, on any computer, so the generator is part of the game
+// instead of the C library's.  It gives the numbers that srandom() and random()
+// give on Linux, which older games were dealt with.
+class LayoutRandom {
+ public:
+  explicit LayoutRandom(unsigned int seed) : at_(3) {
+    int word = seed == 0 ? 1 : (int) seed;
+    for (int i = 0; i < SIZE; i++) {
+      state_[i] = word;
+      word = (int) (16807LL * word % 2147483647);
+      if (word < 0) {
+        word += 2147483647;
+      }
+    }
+    for (int i = 0; i < 10 * SIZE; i++) {
+      Next();
+    }
+  }
+
+  int Next() {
+    // state_[at_] is the number from 31 steps ago; add the one from 3 ago.
+    state_[at_] += state_[(at_ + SIZE - 3) % SIZE];
+    unsigned int result = state_[at_] >> 1;
+    at_ = (at_ + 1) % SIZE;
+    return result;
+  }
+
+ private:
+  static const int SIZE = 31;
+  unsigned int state_[SIZE];
+  int at_;
+};
+
 // Initialize game.
 int Lyngk::Init() {
   player_colors_.Init().Add(0).Add(0).Add(0).Add(0);
@@ -83,8 +117,7 @@ int Lyngk::Init() {
 
   idx = 0;
   // shuffle pieces
-  srand(BoardSeed(boardno));
-  ShufflePieces(pieces, sizeof(pieces)/sizeof(int));
+  ShufflePieces(pieces, sizeof(pieces)/sizeof(int), BoardSeed(boardno));
   for (int row = 0; row < NUM_ROWS; row++) {
     for (int col = 0; col < NUM_COLS; col++) {
       if (OnBoard(row, col)) {
@@ -96,9 +129,10 @@ int Lyngk::Init() {
   return 1;
 }
 
-void Lyngk::ShufflePieces(int* array, int len) {
+void Lyngk::ShufflePieces(int* array, int len, unsigned int seed) {
+  LayoutRandom random(seed);
   while (len > 1) {
-    int idx = ::random() % len;
+    int idx = random.Next() % len;
     int t = array[len - 1];
     array[len - 1] = array[idx];
     array[idx] = t;
@@ -109,8 +143,7 @@ void Lyngk::ShufflePieces(int* array, int len) {
 // Routines that serialize and deserialize the state of the game.
 // The state consists of the board position, as well as the list
 // of colors (up to two) claimed by each player as well as whether
-// the game is being played with the six stack optional rule (not
-// yet implemented).
+// the game is being played with the six stack optional rule.
 
 // Read in the current game state.
 int Lyngk::ReadBoard(GameFile &game) {
@@ -137,9 +170,9 @@ int Lyngk::WriteBoard(GameFile &game) {
 // claimed and a player cannot claim a previously claimed color.
 //
 // Next the player specifies the location of a source and destination
-// stack and the source stack is placed on top of the destinaion stack.
+// stack and the source stack is placed on top of the destination stack.
 // The two stacks must be in a straight line or connected via a Lyngk
-// move explaned below.  Furthermore, the combined stack cannot exceed
+// move explained below.  Furthermore, the combined stack cannot exceed
 // height 5 (if the base game) and colors cannot be duplicated except
 // that jokers can represent any color not already present and a stack
 // can have multiple jokers.
@@ -150,14 +183,14 @@ const char* COLOR_NAMES[] = {"None", "Ivory", "Blue", "Red",
 // MakeMove - the input move is reformatted into the array newmove.
 const char *Lyngk::MakeMove(const char *move) {
   static char new_move[8];
-  strncpy(new_move, move, 8);
+  int length = 0;  // characters read, to refuse anything after the move
   char claimed = EMPTY;
   char src_col_char;
   char src_row_char;
   char dest_col_char;
   char dest_row_char;
-  if (sscanf(move, "%c,%c%c-%c%c", &claimed, &src_col_char, &src_row_char,
-	     &dest_col_char, &dest_row_char) == 5) {
+  if (sscanf(move, "%c,%c%c-%c%c%n", &claimed, &src_col_char, &src_row_char,
+	     &dest_col_char, &dest_row_char, &length) == 5 && move[length] == '\0') {
     claimed = toupper(claimed);
     src_col_char = tolower(src_col_char);
     dest_col_char = tolower(dest_col_char);
@@ -169,12 +202,13 @@ const char *Lyngk::MakeMove(const char *move) {
     if (ClaimColor(claimed) == 0) {
       return 0;
     }
-  } else if (sscanf(move, "%c%c-%c%c", &src_col_char, &src_row_char, &dest_col_char, &dest_row_char) == 4) {
+  } else if (sscanf(move, "%c%c-%c%c%n", &src_col_char, &src_row_char, &dest_col_char,
+		    &dest_row_char, &length) == 4 && move[length] == '\0') {
     src_col_char = tolower(src_col_char);
     dest_col_char = tolower(dest_col_char);
     sprintf(new_move, "%c%c-%c%c", src_col_char, src_row_char, dest_col_char, dest_row_char);
   } else {
-    return (char*) Error("Format is: [ClaimedColor,]RowCol-RowCol");
+    return (char*) Error("Format is: [ClaimedColor,]ColRow-ColRow, e.g., b1-b2 or R,b1-b2");
   }
   int result = MoveStack(CurrentPlayer(), src_row_char - '1', src_col_char- 'a', dest_row_char - '1',
 			 dest_col_char - 'a');
@@ -388,7 +422,7 @@ int Lyngk::CanMoveStack(int player,
     if (test_mode) {
       return 0;
     } else {
-      return Error("%s: %s", base_error, "Source and desination stacks cannot be empty.");
+      return Error("%s: %s", base_error, "Source and destination stacks cannot be empty.");
     }
   }
   int owner = StackOwner(src_row, src_col);

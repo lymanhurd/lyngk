@@ -10,164 +10,125 @@
 #endif
 
 #include "chkuser.h"
+#include "strutl.h"
 
-static FILE *users=NULL;
+// Find the line of the users file for this userid, ignoring case.
+static int FindUser(const char *userid, std::string &line)
+{
+	// A colon would let "userid:password" pass as a userid.
+	if (!userid || !*userid || strchr(userid,':'))
+		return 0;
+	FILE *fp = f_open(Format("%s/etc/users",getenv("PBMHOME")).c_str(),"r");
+	if (!fp)
+		return 0;
+	std::string start = std::string(userid)+":";
+	int found = 0;
+	while (!found && ReadLine(fp,line))
+		found = !strncasecmp(line.c_str(),start.c_str(),start.size());
+	fclose(fp);
+	return found;
+}
 
 UserStatus CheckUserid(const char *userid, const char *password)
 {
-	static char line[1024];
-	char goodpw[256];
-	char badpw[256];
-	char fn[256];
-	char *s;
-
 #ifdef _WIN32
     return GOOD_USER;
 #endif
 
-	sprintf(goodpw,"%s:%s:",userid,password);
-	sprintf(badpw,"%s:",userid);
-
-	sprintf(fn,"%s/etc/users",getenv("PBMHOME"));
-	if (!users)
-		users = f_open(fn,"r");
-	else
-		rewind(users);
-
-	while (fgets(line,sizeof(line),users)) {
-		s = strchr(line,'\n');                
-		if (s)
-			*s = '\0';
-		if (!strncasecmp(line,goodpw,strlen(goodpw))) {
-			return GOOD_USER;
-		}
-		if (!strncasecmp(line,badpw,strlen(badpw))) {
+	std::string line;
+	if (!password)
+		password = "";
+	if (!FindUser(userid,line))
+		return BAD_USER;
+	std::string goodpw = std::string(userid)+":"+password+":";
+	if (!strncasecmp(line.c_str(),goodpw.c_str(),goodpw.size()))
+		return GOOD_USER;
 #ifdef PASSWORD
-			if (!strcasecmp(password,PASSWORD))
-				return GOOD_USER;
-			else
+	if (!strcasecmp(password,PASSWORD))
+		return GOOD_USER;
 #endif
-				return BAD_PASSWORD;
-		}
-			
-	}
-	return BAD_USER;
+	return BAD_PASSWORD;
+}
+
+const char *CanonicalUserid(const char *userid)
+{
+	static std::string line;
+
+	if (!FindUser(userid,line))
+		return NULL;
+	line.erase(line.find(':'));
+	return line.c_str();
+}
+
+int UserExists(const char *userid)
+{
+	return FileHasLine(Format("%s/etc/users",getenv("PBMHOME")),std::string(userid)+":",1);
 }
 
 int DigestStatus(const char *userid)
 {
-	static char line[1024];
-	char fn[256];
-	char cmp[256];
-	char *s;
+	std::string line;
 
-	sprintf(fn,"%s/etc/users",getenv("PBMHOME"));
-	if (!users)
-		users = f_open(fn,"r");
-	else
-		rewind(users);
-
-	sprintf(cmp,"%s:",userid);
-	while (fgets(line,sizeof(line),users)) {
-		s = strchr(line,'\n');                
-		if (s)
-			*s = '\0';
-		if (!strncasecmp(line,cmp,strlen(cmp))) {
-			s = strrchr(line,':');
-			return (*--s)-'0';
-		}
-	}
-
-	return 2;
+	if (!FindUser(userid,line))
+		return 2;
+	size_t last = line.rfind(':');
+	return last > 0 ? line[last-1]-'0' : 2;
 }
 
 const char *UserAddress(const char *userid)
 {
-	static char line[1024];
-	char fn[256];
-	char cmp[256];
-	char *s;
+	static std::string line;
 
-	sprintf(fn,"%s/etc/users",getenv("PBMHOME"));
-	if (!users)
-		users = f_open(fn,"r");
-	else
-		rewind(users);
-
-	sprintf(cmp,"%s:",userid);
-	while (fgets(line,sizeof(line),users)) {
-		s = strchr(line,'\n');                
-		if (s)
-			*s = '\0';
-		if (!strncasecmp(line,cmp,strlen(cmp))) {
-			s = strrchr(line,':');
-			return s+1;
-		}
-	}
-
-	sprintf(line,"nobody");
-	return line;
+	if (!FindUser(userid,line))
+		return "nobody";
+	return line.c_str()+line.rfind(':')+1;
 }
 
 const char * GetUserOptions(const char *game,const char *userid)  /* This routine reads a file which     */
 {                                    /* contains the size preference info   */
-	static char line[1024];      /* for each user on a separate line, in*/
-	char fn[256];                /* the form userid:size with no spaces.*/
-	char cmp[256];               /* size is either "small", "medium",   */
-	char *s;                     /* or "big".                           */
+	static std::string line;     /* for each user on a separate line, in*/
+	                             /* the form userid:size with no spaces.*/
+	                             /* size is either "small", "medium",   */
+	                             /* or "big".                           */
 
-	sprintf(fn,"%s/etc/%s.options",getenv("PBMHOME"),game);
-	if (!users) {
-		users = f_open(fn,"r");
-		if (!users) return NULL;
-	}
-        else
-		rewind(users);
+	FILE *fp = f_open(Format("%s/etc/%s.options",getenv("PBMHOME"),game).c_str(),"r");
+	if (!fp)
+		return NULL;
 
-	sprintf(cmp,"%s:",userid);
-	while (fgets(line,sizeof(line),users)) {
-		s = strchr(line,'\n');
-		if (s)
-			*s = '\0';
-		if (!strncasecmp(line,cmp,strlen(cmp))) {
-			s = strrchr(line,':');
-                        s++;
-			return s;
-		}
-	}
-
-	return NULL;
+	std::string cmp = std::string(userid)+":";
+	const char *option = NULL;
+	while (!option && ReadLine(fp,line))
+		if (!strncasecmp(line.c_str(),cmp.c_str(),cmp.size()))
+			option = line.c_str()+line.rfind(':')+1;
+	fclose(fp);
+	return option;
 }
 
 void SetUserOptions(const char *game,const char *userid, const char *option)
 {
-    static char line[1024];   /*This routine creates a temp file, the    */
-    char fn[256], tmpn[256];  /*first line of which tells the user's new */
-    char cmp[256];            /*size, followed by every line in the size */
-    char *s;                  /*file which DOESN'T refer to this user,   */
-    FILE *rp,*wp;             /*then temp replaces the size file.        */
+    std::string line;         /*This routine creates a temp file, the    */
+    FILE *rp,*wp;             /*first line of which tells the user's new */
+                              /*size, followed by every line in the size */
+                              /*file which DOESN'T refer to this user,   */
+                              /*then temp replaces the size file.        */
 
-    sprintf(fn,"%s/etc/%s.options",getenv("PBMHOME"),game);
-    sprintf(tmpn,"%s/etc/tmp",getenv("PBMHOME"));
-    rp = f_open(fn,"r");
-    wp = f_open(tmpn,"w");
+    std::string fn = Format("%s/etc/%s.options",getenv("PBMHOME"),game);
+    std::string tmpn = Format("%s/etc/tmp%s",getenv("PBMHOME"),game);
+    wp = f_open(tmpn.c_str(),"w");
+    if (!wp)
+        return;
+    rp = f_open(fn.c_str(),"r");
 
     fprintf(wp,"%s:%s\n",userid,option);
 
     if (rp) {
-        sprintf(cmp,"%s:",userid);
-        while (fgets(line,sizeof(line),rp)) {
-            s = strchr(line,'\n');
-            if (s)
-                *s = '\0';
-            if (strncasecmp(line,cmp,strlen(cmp))) {	/*NOTE: If the comparison*/
-                fprintf(wp,"%s\n",line);	/*FAILS, copy this line  */
-            }
-        }					/*into twixtmp. Else,    */
-    }						/*skip this line.        */
+        std::string cmp = std::string(userid)+":";
+        while (ReadLine(rp,line))
+            if (strncasecmp(line.c_str(),cmp.c_str(),cmp.size()))
+                fprintf(wp,"%s\n",line.c_str());
+        fclose(rp);
+    }
 
-    f_close(rp);
     f_close(wp);
-    remove(fn);
-    rename(tmpn,fn);
+    rename(tmpn.c_str(),fn.c_str());
 }
