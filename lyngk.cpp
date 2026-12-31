@@ -31,6 +31,21 @@
 
 const char* COLOR_LETTERS = "-IBRGKJ";
 
+// The starting layout is derived from the board name so that it can be
+// regenerated when moves are replayed.  Ordinary boards are numbers and use
+// that number.  Tournament boards start with a letter, for which atoi would
+// always return 0, so the whole name is hashed instead.
+static unsigned int BoardSeed(const char* name) {
+  if (isdigit((unsigned char) name[0])) {
+    return atoi(name);
+  }
+  unsigned int seed = 5381;
+  for (const char* ptr = name; *ptr; ptr++) {
+    seed = seed * 33 + (unsigned char) *ptr;
+  }
+  return seed;
+}
+
 // Initialize game.
 int Lyngk::Init() {
   player_colors_.Init().Add(0).Add(0).Add(0).Add(0);
@@ -68,7 +83,7 @@ int Lyngk::Init() {
 
   idx = 0;
   // shuffle pieces
-  srand(atoi(boardno));
+  srand(BoardSeed(boardno));
   ShufflePieces(pieces, sizeof(pieces)/sizeof(int));
   for (int row = 0; row < NUM_ROWS; row++) {
     for (int col = 0; col < NUM_COLS; col++) {
@@ -203,7 +218,8 @@ int Lyngk::GetWinner() {
   if (stacks_[0] != stacks_[1]) {
     return stacks_[0] > stacks_[1] ? 0 : 1;
   }
-  for (int height = 4; height > 0; --height) {
+  // Stacks of five are only left on the board with an owner in stack6 mode.
+  for (int height = 5; height > 0; --height) {
     int s0 = StackCount(0, height);
     int s1 = StackCount(1, height);
     if (s0 != s1) {
@@ -227,7 +243,50 @@ int Lyngk::StackCount(int player, int height) {
   return count;
 }
 
+// True if the player has no legal move, even after claiming a color.
 bool Lyngk::CannotMove(int player) {
+  if (!CannotMoveWithClaimedColors(player)) {
+    return false;
+  }
+  if (player_colors_[2 * player + 1] != 0) {
+    return true;  // both colors already claimed
+  }
+
+  // Try claiming each available color in turn.  Claiming can remove stacks of
+  // five, so save the position and put it back afterwards.
+  char saved_board[NUM_ROWS][NUM_COLS * MAX_STACK];
+  for (int row = 0; row < NUM_ROWS; row++) {
+    for (int i = 0; i < NUM_COLS * MAX_STACK; i++) {
+      saved_board[row][i] = GetAt(row, i);
+    }
+  }
+  int saved_stacks = stacks_[player];
+  int slot = player_colors_[2 * player] == 0 ? 2 * player : 2 * player + 1;
+  bool cannot_move = true;
+  for (int color = 1; color <= 5 && cannot_move; color++) {
+    if (player_colors_.Has(color) >= 0) {
+      continue;
+    }
+    player_colors_[slot] = color;
+    for (int row = 0; row < NUM_ROWS; row++) {
+      for (int col = 0; col < NUM_COLS; col++) {
+        ClaimStack(player, row, col);
+      }
+    }
+    cannot_move = CannotMoveWithClaimedColors(player);
+
+    player_colors_[slot] = 0;
+    stacks_[player] = saved_stacks;
+    for (int row = 0; row < NUM_ROWS; row++) {
+      for (int i = 0; i < NUM_COLS * MAX_STACK; i++) {
+        PutAt(row, i, saved_board[row][i]);
+      }
+    }
+  }
+  return cannot_move;
+}
+
+bool Lyngk::CannotMoveWithClaimedColors(int player) {
   // Try every possible combination of moves.
   for (int src_row = 0; src_row < NUM_ROWS; src_row++) {
     for (int src_col = 0; src_col < NUM_COLS; src_col++) {
@@ -235,7 +294,6 @@ bool Lyngk::CannotMove(int player) {
 	for (int dest_row = 0; dest_row < NUM_ROWS; dest_row++) {
 	  for (int dest_col = 0; dest_col < NUM_COLS; dest_col++) {
 	    if (OnBoard(dest_row, dest_col)) {
-	      // Use special function that allows a player to claim an unclaimed stack.
 	      if (CanMoveStack(player, src_row, src_col, dest_row, dest_col, true)) {
 		return false;
 	      }
@@ -310,7 +368,7 @@ int Lyngk::CanMoveStack(int player,
   }
   int src_height = StackHeight(src_row, src_col);
   int dest_height = StackHeight(dest_row, dest_col);
-  char base_error[26];
+  char base_error[40];
   sprintf(base_error, "Cannot move stack from %c%c to %c%c",
 	  'a' + src_col,
 	  '1' + src_row,
@@ -336,10 +394,7 @@ int Lyngk::CanMoveStack(int player,
   int owner = StackOwner(src_row, src_col);
 
   if (owner == -1) {
-    // When checking if a player has any legal moves, we check if claiming a color would
-    // make a move legal.
-    bool bypass_check = test_mode && player_colors_[2 * CurrentPlayer() + 1] == 0;
-    if (src_height < dest_height && !bypass_check) {
+    if (src_height < dest_height) {
       if (test_mode) {
 	return 0;
       } else {
@@ -456,10 +511,8 @@ bool Lyngk::InUnobstructedLine(int src_row, int src_col, int dest_row, int dest_
 
 bool Lyngk::ConnectedByLyngkMove(int src_row, int src_col, int dest_row, int dest_col,
 				 bool (&visited)[NUM_ROWS][NUM_COLS]) {
-  // A lyngk move must start with a stack you control.
-  if (StackOwner(src_row, src_col) != CurrentPlayer()) {
-    return false;
-  }
+  // The caller has checked that the player controls the starting stack.  Every
+  // link has the same color on top, so the player controls those as well.
   if (InUnobstructedLine(src_row, src_col, dest_row, dest_col)) {
     return true;
   }
@@ -467,7 +520,8 @@ bool Lyngk::ConnectedByLyngkMove(int src_row, int src_col, int dest_row, int des
   visited[src_row][src_col] = true;
   for (int row = 0; row < NUM_ROWS; row++) {
     for (int col = 0; col < NUM_COLS; col++) {
-      if (!visited[row][col] && OnBoard(row, col) && color == GetAt(row, col * MAX_STACK)) {
+      if (!visited[row][col] && OnBoard(row, col) && color == GetAt(row, col * MAX_STACK) &&
+	  InUnobstructedLine(src_row, src_col, row, col)) {
         if (ConnectedByLyngkMove(row, col, dest_row, dest_col, visited)) {
 	  return true;
 	}
@@ -647,7 +701,7 @@ const char* Lyngk::ClaimedColors(int player) {
 };
 
 const char* Lyngk::AvailableColors() {
-  static char colors[21];
+  static char colors[32];
   colors[0] = '\0';
   for (int i = 1; i < 6; i++) {
     bool found = false;

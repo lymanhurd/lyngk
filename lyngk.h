@@ -62,16 +62,14 @@ class Lyngk: public Board2D {
 
   void ClaimStack(int player, int row, int col);
 
-  // In the case in which we are running this function
-  // to determine if a player has any legal move, we
-  // allow for the possiblity that they could claim
-  // a neutral color.
+  // In test mode an illegal move returns 0 without
+  // mailing an error to the player.
   int CanMoveStack(int player,
 		   int src_row,
 		   int src_col,
 		   int dest_row,
 		   int dest_col,
-		   bool can_claim_color=false);
+		   bool test_mode=false);
 
   bool InUnobstructedLine(int src_row, int src_col, int dest_row, int dest_col);
 
@@ -91,6 +89,7 @@ class Lyngk: public Board2D {
   int StackOwner(int row, int col);
 
   bool CannotMove(int player);
+  bool CannotMoveWithClaimedColors(int player);
   int GetWinner();  // - 1 signifies a draw.
   int StackCount(int player, int height);
 
